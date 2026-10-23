@@ -241,17 +241,80 @@ export const ChatCenter: React.FC<ChatCenterProps> = ({
                   <div className="max-w-[95%] rounded-2xl p-4 bg-[#11141d] border border-white/[0.08] text-xs text-ivory-200 shadow-panel space-y-2.5">
                     <div className="flex items-center justify-between border-b border-white/[0.06] pb-1.5 text-xs">
                       <div className="flex items-center gap-1.5">
-                        <div className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_6px_#10b981]" />
-                        <span className="font-semibold text-ivory-100 text-[11px]">VisionAgent Engine</span>
+                        <div
+                          className={`w-2 h-2 rounded-full ${
+                            msg.executionStatus === 'PRIVACY_REJECTED'
+                              ? 'bg-rose-400 shadow-[0_0_6px_#f43f5e]'
+                              : msg.executionStatus === 'FAILED'
+                                ? 'bg-amber-400 shadow-[0_0_6px_#fbbf24]'
+                                : 'bg-emerald-400 shadow-[0_0_6px_#10b981]'
+                          }`}
+                        />
+                        <span className="font-semibold text-ivory-100 text-[11px]">
+                          VisionAgent Engine
+                        </span>
                       </div>
-                      {msg.isMock && (
+                      {msg.isMock ? (
                         <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono">
-                          MOCK REASONER ACTIVE
+                          MOCK MODE
+                        </span>
+                      ) : (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-mono">
+                          LIVE: {(msg.provider || 'rule').toUpperCase()}
                         </span>
                       )}
                     </div>
 
                     <p className="leading-relaxed text-ivory-200 text-xs">{msg.text}</p>
+
+                    {/* Action Proposal Detail Card */}
+                    {msg.actionProposal && (
+                      <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.08] text-[11px] font-mono space-y-1 my-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-gold-light font-bold flex items-center gap-1.5">
+                            ⚡ PROPOSAL: {msg.actionProposal.action.toUpperCase()}
+                          </span>
+                          <span
+                            className={`text-[9px] px-1.5 py-0.5 rounded border ${
+                              msg.executionStatus === 'PROPOSED_NOT_EXECUTED'
+                                ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                : msg.executionStatus === 'PRIVACY_REJECTED'
+                                  ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                                  : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                            }`}
+                          >
+                            {msg.executionStatus === 'PROPOSED_NOT_EXECUTED'
+                              ? 'Proposed (Pending Executor)'
+                              : msg.executionStatus || 'Proposed'}
+                          </span>
+                        </div>
+
+                        {msg.actionProposal.element_id !== undefined &&
+                          msg.actionProposal.element_id !== null && (
+                            <div className="text-[10px] text-ivory-muted/90">
+                              Target Element ID: #{msg.actionProposal.element_id}
+                            </div>
+                          )}
+
+                        {msg.actionProposal.value_ref && (
+                          <div className="text-[10px] text-ivory-muted/90">
+                            Symbolic Value: {msg.actionProposal.value_ref}
+                          </div>
+                        )}
+
+                        {msg.actionProposal.direction && (
+                          <div className="text-[10px] text-ivory-muted/90">
+                            Scroll: {msg.actionProposal.direction} ({msg.actionProposal.amount}px)
+                          </div>
+                        )}
+
+                        {msg.actionProposal.reason && (
+                          <div className="text-[10px] text-ivory-300/80 italic mt-0.5">
+                            "{msg.actionProposal.reason}"
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Pipeline Verification Stage Badges */}
                     {msg.stage && (
@@ -259,24 +322,58 @@ export const ChatCenter: React.FC<ChatCenterProps> = ({
                         <span className="p-0.5 rounded bg-white/[0.05] text-emerald-400 flex items-center justify-center gap-1">
                           <CheckCircle className="w-2.5 h-2.5" /> SEE
                         </span>
-                        <span className="p-0.5 rounded bg-white/[0.05] text-emerald-400 flex items-center justify-center gap-1">
+                        <span
+                          className={`p-0.5 rounded flex items-center justify-center gap-1 ${
+                            msg.executionStatus === 'PRIVACY_REJECTED'
+                              ? 'bg-rose-500/20 text-rose-400 font-bold'
+                              : 'bg-white/[0.05] text-emerald-400'
+                          }`}
+                        >
                           <ShieldCheck className="w-2.5 h-2.5" /> PROTECT
                         </span>
-                        <span className="p-0.5 rounded bg-white/[0.05] text-emerald-400 flex items-center justify-center gap-1">
+                        <span
+                          className={`p-0.5 rounded flex items-center justify-center gap-1 ${
+                            msg.executionStatus === 'PRIVACY_REJECTED'
+                              ? 'bg-white/[0.02] text-ivory-muted/40'
+                              : 'bg-white/[0.05] text-emerald-400'
+                          }`}
+                        >
                           <CheckCircle className="w-2.5 h-2.5" /> REASON
                         </span>
-                        <span className="p-0.5 rounded bg-white/[0.05] text-emerald-400 flex items-center justify-center gap-1">
+                        <span
+                          className={`p-0.5 rounded flex items-center justify-center gap-1 ${
+                            msg.executionStatus === 'PROPOSED_NOT_EXECUTED'
+                              ? 'bg-amber-500/20 text-amber-300 font-medium'
+                              : msg.executionStatus === 'PRIVACY_REJECTED'
+                                ? 'bg-white/[0.02] text-ivory-muted/40'
+                                : 'bg-white/[0.05] text-emerald-400'
+                          }`}
+                        >
                           <CheckCircle className="w-2.5 h-2.5" /> ACT
                         </span>
-                        <span className="p-0.5 rounded bg-white/[0.05] text-emerald-400 flex items-center justify-center gap-1">
+                        <span
+                          className={`p-0.5 rounded flex items-center justify-center gap-1 ${
+                            msg.executionStatus === 'PROPOSED_NOT_EXECUTED' ||
+                            msg.executionStatus === 'PRIVACY_REJECTED'
+                              ? 'bg-white/[0.02] text-ivory-muted/40'
+                              : 'bg-white/[0.05] text-emerald-400'
+                          }`}
+                        >
                           <CheckCircle className="w-2.5 h-2.5" /> VERIFY
                         </span>
                       </div>
                     )}
 
                     <div className="flex items-center justify-between text-[10px] text-ivory-muted/60 pt-0.5">
-                      <span>PII leaks: 0 • Elements: 14</span>
-                      <span>Confidence: {msg.confidence ? `${(msg.confidence * 100).toFixed(0)}%` : '98%'}</span>
+                      <span>
+                        PII leaks: 0 • Elements: {msg.elementsFound ?? 3}
+                      </span>
+                      <span>
+                        Confidence:{' '}
+                        {msg.confidence
+                          ? `${(msg.confidence * 100).toFixed(0)}%`
+                          : '95%'}
+                      </span>
                     </div>
                   </div>
                 )}

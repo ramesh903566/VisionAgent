@@ -38,6 +38,10 @@ export interface ChatMessage {
   elementsFound?: number;
   piiRedacted?: number;
   confidence?: number;
+  actionProposal?: ActionProposal;
+  provider?: string;
+  executionStatus?: ExecutionStatus;
+  error?: string;
 }
 
 export interface QuickAction {
@@ -224,3 +228,140 @@ export interface AdvancedSettings {
   simulateActionsDryRun: boolean;
   allowLocalModel: boolean;
 }
+
+// ==========================================
+// Backend Reasoning & Action Contracts (Milestone 1 & 2)
+// ==========================================
+
+export type ActionKind =
+  | 'click'
+  | 'type'
+  | 'scroll'
+  | 'select'
+  | 'wait'
+  | 'done'
+  | 'fail'
+  | 'ask_user';
+
+export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
+
+export interface ActionProposal {
+  action_id: string;
+  action: ActionKind;
+  element_id?: number | null;
+  value_ref?: string | null;
+  direction?: ScrollDirection | null;
+  amount?: number | null;
+  option?: string | null;
+  duration_ms?: number | null;
+  reason?: string | null;
+  confidence: number;
+}
+
+export interface SanitizedElement {
+  id: number;
+  type: string;
+  label?: string | null;
+  value?: string | null;
+}
+
+export interface SanitizedContext {
+  page_title: string;
+  url_sanitized: string;
+  elements: SanitizedElement[];
+  image_included?: boolean;
+}
+
+export interface ReasoningRequest {
+  conversation_id: string;
+  task_id: string;
+  target_tab_id: string;
+  task: string;
+  context: SanitizedContext;
+}
+
+export interface ReasoningResponse {
+  action_id: string;
+  action: ActionKind;
+  element_id?: number | null;
+  value_ref?: string | null;
+  direction?: ScrollDirection | null;
+  amount?: number | null;
+  option?: string | null;
+  duration_ms?: number | null;
+  reason?: string | null;
+  confidence: number;
+  provider: string;
+  created_at: string;
+}
+
+export interface HealthResponse {
+  status: 'ok' | 'degraded' | 'error';
+  service: string;
+  version: string;
+  provider: string;
+  provider_connected: boolean;
+  uptime_seconds: number;
+}
+
+export interface CapabilitiesResponse {
+  supported_actions: string[];
+  supported_element_types: string[];
+  active_provider: string;
+  available_providers: string[];
+  privacy_boundary: string;
+  max_elements: number;
+  max_task_length: number;
+}
+
+export interface BackendClientError {
+  code: string;
+  message: string;
+  status?: number;
+  details?: Record<string, unknown>;
+}
+
+export interface BackendStatus {
+  available: boolean;
+  provider?: string;
+  providerConnected: boolean;
+  serviceVersion?: string;
+  lastChecked?: string;
+  error?: string;
+}
+
+export type ExecutionStatus =
+  | 'PROPOSED_NOT_EXECUTED'
+  | 'EXECUTED'
+  | 'FAILED'
+  | 'PRIVACY_REJECTED';
+
+export interface TaskExecutionResult {
+  success: boolean;
+  taskId: string;
+  stage: AgentPipelineStage;
+  actionProposal?: ActionProposal;
+  provider?: string;
+  confidence?: number;
+  message: string;
+  executionStatus: ExecutionStatus;
+  error?: string;
+  details?: Record<string, unknown>;
+}
+
+export type ExtensionMessage =
+  | { type: 'PING' }
+  | { type: 'CHECK_BACKEND_HEALTH'; payload?: { baseUrl?: string } }
+  | { type: 'GET_CAPABILITIES'; payload?: { baseUrl?: string } }
+  | {
+      type: 'SUBMIT_TASK';
+      payload: {
+        conversationId: string;
+        taskId: string;
+        targetTabId: number | string;
+        task: string;
+        context?: SanitizedContext;
+        isMock?: boolean;
+        baseUrl?: string;
+      };
+    };

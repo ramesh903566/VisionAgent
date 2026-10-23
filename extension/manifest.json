@@ -9,6 +9,14 @@
     "activeTab",
     "storage"
   ],
+  "host_permissions": [
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "assets/background.js",
+    "type": "module"
+  },
   "action": {
     "default_popup": "extension/popup/index.html",
     "default_title": "VisionAgent"

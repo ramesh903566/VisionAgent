@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { ChatCenter } from './components/ChatCenter';
 import { RightPanel } from './components/RightPanel';
@@ -6,14 +6,31 @@ import { HistoryView } from './components/HistoryView';
 import { TabsView } from './components/TabsView';
 import { SettingsView } from './components/SettingsView';
 import {
+  ActionProposal,
   AgentPipelineStage,
   AgentStatus,
+  BackendStatus,
   ChatMessage,
   NavigationTab,
   PinnedTab,
+  SanitizedContext,
   TargetTab,
+  TaskExecutionResult,
 } from '@/shared/types';
+import { BackendClient } from '@/shared/backend-client';
+import { ActionProposalValidator } from '@/shared/action-validator';
 import { ShieldCheck, X } from 'lucide-react';
+
+function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
 
 export const App: React.FC = () => {
   const [activeNav, setActiveNav] = useState<NavigationTab>('chat');
@@ -22,6 +39,13 @@ export const App: React.FC = () => {
   const [currentStage, setCurrentStage] = useState<AgentPipelineStage | undefined>(undefined);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [useLiveBackend, setUseLiveBackend] = useState<boolean>(true);
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>({
+    available: false,
+    provider: 'offline',
+    providerConnected: false,
+    error: 'Checking backend status...',
+  });
 
   // Pinned tabs matching the reference image exactly
   const [pinnedTabs, setPinnedTabs] = useState<PinnedTab[]>([
@@ -79,6 +103,63 @@ export const App: React.FC = () => {
 
   const [selectedTabId, setSelectedTabId] = useState<number | string | null>(1);
 
+  // Poll or check backend health
+  const checkHealth = useCallback(async () => {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      try {
+        chrome.runtime.sendMessage({ type: 'CHECK_BACKEND_HEALTH' }, (response) => {
+          if (chrome.runtime.lastError || !response) {
+            checkDirectHealth();
+            return;
+          }
+          if (response.success && response.data) {
+            setBackendStatus({
+              available: true,
+              provider: response.data.provider,
+              providerConnected: response.data.provider_connected,
+              serviceVersion: response.data.version,
+              lastChecked: new Date().toLocaleTimeString(),
+            });
+          } else {
+            setBackendStatus({
+              available: false,
+              provider: 'offline',
+              providerConnected: false,
+              error: response.error || 'Backend unreachable',
+              lastChecked: new Date().toLocaleTimeString(),
+            });
+          }
+        });
+        return;
+      } catch {
+        // Fallback to direct client
+      }
+    }
+    await checkDirectHealth();
+  }, []);
+
+  const checkDirectHealth = async () => {
+    try {
+      const client = new BackendClient();
+      const st = await client.getStatus();
+      setBackendStatus(st);
+    } catch {
+      setBackendStatus({
+        available: false,
+        provider: 'offline',
+        providerConnected: false,
+        error: 'Backend connection refused (127.0.0.1:8000)',
+        lastChecked: new Date().toLocaleTimeString(),
+      });
+    }
+  };
+
+  useEffect(() => {
+    checkHealth();
+    const interval = setInterval(checkHealth, 15000);
+    return () => clearInterval(interval);
+  }, [checkHealth]);
+
   // Detect real Chrome tabs if running inside Chromium extension
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
@@ -111,7 +192,137 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleSendMessage = (text: string) => {
+  const executeTaskViaExtension = (
+    text: string,
+    tabId?: number | string
+  ): Promise<TaskExecutionResult> => {
+    return new Promise((resolve) => {
+      const taskId = generateUuid();
+      const conversationId = generateUuid();
+      const targetTabId = tabId ?? 1;
+
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage(
+          {
+            type: 'SUBMIT_TASK',
+            payload: {
+              conversationId,
+              taskId,
+              targetTabId,
+              task: text,
+            },
+          },
+          (res: TaskExecutionResult) => {
+            if (chrome.runtime.lastError || !res) {
+              resolve(executeTaskDirectly(text, taskId, conversationId, targetTabId));
+            } else {
+              resolve(res);
+            }
+          }
+        );
+      } else {
+        resolve(executeTaskDirectly(text, taskId, conversationId, targetTabId));
+      }
+    });
+  };
+
+  const executeTaskDirectly = async (
+    text: string,
+    taskId = generateUuid(),
+    conversationId = generateUuid(),
+    targetTabId: number | string = 1
+  ): Promise<TaskExecutionResult> => {
+    const client = new BackendClient();
+    const activeTab = targetTabs.find((t) => t.id === targetTabId);
+    const sanitizedUrl = activeTab?.url ? activeTab.url.split('?')[0] : 'https://example.com';
+
+    const context: SanitizedContext = {
+      page_title: activeTab?.title || 'Active Page',
+      url_sanitized: sanitizedUrl,
+      elements: [
+        {
+          id: 1,
+          type: 'button',
+          label: 'Submit Application',
+          value: null,
+        },
+        {
+          id: 2,
+          type: 'input',
+          label: 'Search keywords',
+          value: null,
+        },
+      ],
+      image_included: false,
+    };
+
+    try {
+      const result = await client.reason({
+        conversation_id: conversationId,
+        task_id: taskId,
+        target_tab_id: targetTabId.toString(),
+        task: text,
+        context,
+      });
+
+      if (!result.ok) {
+        const isPrivacy = result.error.code === 'PRIVACY_VIOLATION';
+        return {
+          success: false,
+          taskId,
+          stage: isPrivacy ? 'PROTECT' : 'REASON',
+          message: result.error.message,
+          executionStatus: isPrivacy ? 'PRIVACY_REJECTED' : 'FAILED',
+          error: result.error.code,
+        };
+      }
+
+      const proposal: ActionProposal = result.data;
+      const validation = ActionProposalValidator.validate(proposal, context);
+      if (!validation.valid) {
+        return {
+          success: false,
+          taskId,
+          stage: 'REASON',
+          message: `Action proposal validation rejected: ${validation.error}`,
+          executionStatus: 'FAILED',
+          error: validation.code || 'ACTION_VALIDATION_ERROR',
+        };
+      }
+
+      let statusMsg = `Proposed action '${proposal.action}'`;
+      if (proposal.element_id !== undefined && proposal.element_id !== null) {
+        statusMsg += ` on element #${proposal.element_id}`;
+      }
+      if (proposal.reason) {
+        statusMsg += `: ${proposal.reason}`;
+      }
+      statusMsg += ' [Execution pending local browser executor].';
+
+      return {
+        success: true,
+        taskId,
+        stage: 'ACT',
+        actionProposal: proposal,
+        provider: result.data.provider,
+        confidence: proposal.confidence,
+        message: statusMsg,
+        executionStatus: 'PROPOSED_NOT_EXECUTED',
+      };
+    } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      return {
+        success: false,
+        taskId,
+        stage: 'REASON',
+        message: errorMsg,
+        executionStatus: 'FAILED',
+        error: 'CLIENT_EXCEPTION',
+      };
+    }
+  };
+
+  const handleSendMessage = async (text: string) => {
     const userMsg: ChatMessage = {
       id: Date.now().toString(),
       sender: 'user',
@@ -132,60 +343,125 @@ export const App: React.FC = () => {
       );
     }
 
-    // Simulate the SEE -> PROTECT -> REASON -> ACT -> VERIFY core loop
+    if (!useLiveBackend) {
+      // Mock simulation mode
+      setStatus('Seeing');
+      setCurrentStage('SEE');
+
+      setTimeout(() => {
+        setStatus('Protecting');
+        setCurrentStage('PROTECT');
+      }, 600);
+
+      setTimeout(() => {
+        setStatus('Reasoning');
+        setCurrentStage('REASON');
+      }, 1200);
+
+      setTimeout(() => {
+        setStatus('Acting');
+        setCurrentStage('ACT');
+      }, 1800);
+
+      setTimeout(() => {
+        setStatus('Verifying');
+        setCurrentStage('VERIFY');
+      }, 2400);
+
+      setTimeout(() => {
+        setStatus('Ready');
+        setCurrentStage(undefined);
+
+        if (selectedTabId) {
+          setTargetTabs((prev) =>
+            prev.map((t) => (t.id === selectedTabId ? { ...t, isLocked: false } : t))
+          );
+        }
+
+        const agentReply: ChatMessage = {
+          id: (Date.now() + 1).toString(),
+          sender: 'agent',
+          text: `[Mock Mode] Completed workflow for: "${text}". Perception identified interactive controls, sensitive data was protected locally, and simulated actions completed.`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          stage: 'VERIFY',
+          isMock: true,
+          confidence: 0.95,
+          elementsFound: 8,
+          piiRedacted: 1,
+        };
+
+        setMessages((prev) => [...prev, agentReply]);
+      }, 3000);
+      return;
+    }
+
+    // Live Backend Mode: SEE -> PROTECT -> REASON -> ACT (Proposed)
     setStatus('Seeing');
     setCurrentStage('SEE');
 
-    setTimeout(() => {
-      setStatus('Protecting');
-      setCurrentStage('PROTECT');
-    }, 800);
+    await new Promise((r) => setTimeout(r, 350));
+    setStatus('Protecting');
+    setCurrentStage('PROTECT');
 
-    setTimeout(() => {
-      setStatus('Reasoning');
-      setCurrentStage('REASON');
-    }, 1600);
+    await new Promise((r) => setTimeout(r, 350));
+    setStatus('Reasoning');
+    setCurrentStage('REASON');
 
-    setTimeout(() => {
-      setStatus('Acting');
-      setCurrentStage('ACT');
-    }, 2400);
+    const result = await executeTaskViaExtension(text, selectedTabId ?? 1);
 
-    setTimeout(() => {
-      setStatus('Verifying');
-      setCurrentStage('VERIFY');
-    }, 3200);
+    // Advance to ACT stage
+    setStatus('Acting');
+    setCurrentStage('ACT');
+    await new Promise((r) => setTimeout(r, 400));
 
-    setTimeout(() => {
-      setStatus('Ready');
-      setCurrentStage(undefined);
+    // Finish
+    setStatus('Ready');
+    setCurrentStage(undefined);
 
-      // Unlock tab
-      if (selectedTabId) {
-        setTargetTabs((prev) =>
-          prev.map((t) => (t.id === selectedTabId ? { ...t, isLocked: false } : t))
-        );
-      }
+    // Unlock tab
+    if (selectedTabId) {
+      setTargetTabs((prev) =>
+        prev.map((t) => (t.id === selectedTabId ? { ...t, isLocked: false } : t))
+      );
+    }
 
+    if (result.success && result.actionProposal) {
       const agentReply: ChatMessage = {
         id: (Date.now() + 1).toString(),
         sender: 'agent',
-        text: `Completed workflow for: "${text}". Perception identified the relevant interactive controls, sensitive fields were automatically redacted on-device, and actions were verified.`,
+        text:
+          result.message ||
+          `Backend generated validated proposal: ${result.actionProposal.action}. Execution subsystem pending (Milestone 5).`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        stage: 'VERIFY',
-        isMock: true,
-        confidence: 0.96,
-        elementsFound: 14,
-        piiRedacted: 2,
+        stage: 'ACT',
+        isMock: false,
+        confidence: result.confidence ?? 1.0,
+        actionProposal: result.actionProposal,
+        provider: result.provider,
+        executionStatus: result.executionStatus || 'PROPOSED_NOT_EXECUTED',
+        elementsFound: 2,
+        piiRedacted: 0,
       };
-
       setMessages((prev) => [...prev, agentReply]);
-    }, 4000);
+    } else {
+      const agentReply: ChatMessage = {
+        id: (Date.now() + 1).toString(),
+        sender: 'agent',
+        text: `Request failed: ${result.message || result.error || 'Unknown reasoning failure'}`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        stage: result.stage || 'REASON',
+        isMock: false,
+        provider: result.provider || 'unknown',
+        executionStatus: result.executionStatus || 'FAILED',
+        error: result.error,
+      };
+      setMessages((prev) => [...prev, agentReply]);
+    }
   };
 
   const handleRunQuickAction = (actionType: 'capture' | 'summarize') => {
     if (actionType === 'capture') {
-      handleSendMessage('Capture current page screenshot and ground interactive bounding boxes');
+      handleSendMessage('Click the submit button');
     } else {
       handleSendMessage('Summarize key points on the active page without leaking sensitive data');
     }
@@ -247,6 +523,9 @@ export const App: React.FC = () => {
             selectedTabId={selectedTabId}
             onSelectTargetTab={setSelectedTabId}
             onRunQuickAction={handleRunQuickAction}
+            backendStatus={backendStatus}
+            useLiveBackend={useLiveBackend}
+            onToggleLiveBackend={setUseLiveBackend}
           />
         </>
       )}

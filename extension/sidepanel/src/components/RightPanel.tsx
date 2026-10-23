@@ -10,8 +10,14 @@ import {
   FileText,
   Plus,
   Lock,
+  Server,
 } from 'lucide-react';
-import { AgentPipelineStage, AgentStatus, TargetTab } from '@/shared/types';
+import {
+  AgentPipelineStage,
+  AgentStatus,
+  BackendStatus,
+  TargetTab,
+} from '@/shared/types';
 
 interface RightPanelProps {
   status: AgentStatus;
@@ -20,6 +26,9 @@ interface RightPanelProps {
   selectedTabId: number | string | null;
   onSelectTargetTab: (tabId: number | string) => void;
   onRunQuickAction: (actionType: 'capture' | 'summarize') => void;
+  backendStatus?: BackendStatus;
+  useLiveBackend?: boolean;
+  onToggleLiveBackend?: (live: boolean) => void;
 }
 
 export const RightPanel: React.FC<RightPanelProps> = ({
@@ -29,6 +38,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   selectedTabId,
   onSelectTargetTab,
   onRunQuickAction,
+  backendStatus,
+  useLiveBackend = true,
+  onToggleLiveBackend,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
 
@@ -102,6 +114,50 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           <p className="text-[10px] text-ivory-muted/70 mt-1 leading-relaxed">
             I can see, analyze and act on your open tabs.
           </p>
+
+          {/* Backend Engine & Reasoning Status */}
+          <div className="mt-2.5 p-2 rounded-xl bg-[#121620] border border-white/[0.08] shadow-card-glow space-y-1.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Server className="w-3.5 h-3.5 text-ivory-muted" />
+                <span className="text-[10px] font-semibold text-ivory-200">
+                  Backend API
+                </span>
+              </div>
+              <span
+                className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-medium ${
+                  backendStatus?.available
+                    ? backendStatus.provider === 'rule'
+                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                      : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                    : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                }`}
+              >
+                {backendStatus?.available
+                  ? backendStatus.provider === 'rule'
+                    ? 'Rule Engine'
+                    : `${backendStatus.provider}`
+                  : 'Offline'}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between text-[10px] text-ivory-muted/70 pt-1 border-t border-white/[0.06]">
+              <span>Mode</span>
+              <button
+                onClick={() =>
+                  onToggleLiveBackend && onToggleLiveBackend(!useLiveBackend)
+                }
+                title="Toggle between real backend execution and simulated mock"
+                className={`text-[9px] px-2 py-0.5 rounded font-medium transition-colors ${
+                  useLiveBackend
+                    ? 'bg-gold/20 text-gold-light border border-gold/40'
+                    : 'bg-white/5 text-ivory-muted border border-white/10'
+                }`}
+              >
+                {useLiveBackend ? '● Live Backend' : '○ Mock Mode'}
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* Target Tab Selector */}

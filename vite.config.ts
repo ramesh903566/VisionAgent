@@ -30,6 +30,7 @@ export default defineConfig({
       input: {
         sidepanel: resolve(__dirname, 'extension/sidepanel/index.html'),
         popup: resolve(__dirname, 'extension/popup/index.html'),
+        background: resolve(__dirname, 'extension/background/service-worker.ts'),
       },
       output: {
         entryFileNames: 'assets/[name].js',
