@@ -10,13 +10,14 @@
  * - Strictly validates argument bounds (scroll amount, wait durations).
  */
 
-import { ActionProposal, SanitizedContext } from './types';
+import { ActionProposal, PerceptionElement, PerceptionSnapshot, SanitizedContext } from './types';
 
 export interface ActionValidationResult {
   valid: boolean;
   error?: string;
   code?: string;
   requiresUserConfirmation?: boolean;
+  matchedElement?: PerceptionElement;
 }
 
 const SUPPORTED_ACTIONS = new Set([
@@ -47,7 +48,8 @@ export class ActionProposalValidator {
    */
   static validate(
     proposal: ActionProposal,
-    context?: SanitizedContext
+    context?: SanitizedContext,
+    snapshot?: PerceptionSnapshot
   ): ActionValidationResult {
     // 1. Basic Action Kind
     if (!proposal || !proposal.action) {
@@ -93,23 +95,41 @@ export class ActionProposalValidator {
       }
     }
 
-    // 3. Element Existence Check (if context elements are available)
+    // 3. Snapshot and Element Existence Check
+    let matchedElement: PerceptionElement | undefined;
     if (
       (proposal.action === 'click' ||
         proposal.action === 'type' ||
         proposal.action === 'select') &&
       proposal.element_id !== undefined &&
-      proposal.element_id !== null &&
-      context?.elements &&
-      context.elements.length > 0
+      proposal.element_id !== null
     ) {
-      const exists = context.elements.some((e) => e.id === proposal.element_id);
-      if (!exists) {
-        return {
-          valid: false,
-          code: 'ELEMENT_NOT_FOUND',
-          error: `Proposed element #${proposal.element_id} was not found in the latest perception context.`,
-        };
+      // Check snapshot if available
+      if (snapshot && snapshot.elements) {
+        matchedElement = snapshot.elements.find((e) => e.id === proposal.element_id);
+        if (!matchedElement) {
+          return {
+            valid: false,
+            code: 'ELEMENT_NOT_FOUND',
+            error: `Proposed element #${proposal.element_id} was not found in latest perception snapshot ${snapshot.snapshotId}.`,
+          };
+        }
+        if (!matchedElement.isEnabled) {
+          return {
+            valid: false,
+            code: 'DISABLED_ELEMENT',
+            error: `Proposed element #${proposal.element_id} (${matchedElement.label || matchedElement.type}) is disabled and cannot be interacted with.`,
+          };
+        }
+      } else if (context?.elements && context.elements.length > 0) {
+        const exists = context.elements.some((e) => e.id === proposal.element_id);
+        if (!exists) {
+          return {
+            valid: false,
+            code: 'ELEMENT_NOT_FOUND',
+            error: `Proposed element #${proposal.element_id} was not found in the latest perception context.`,
+          };
+        }
       }
     }
 
@@ -241,6 +261,7 @@ export class ActionProposalValidator {
     return {
       valid: true,
       requiresUserConfirmation: isSensitive,
+      matchedElement,
     };
   }
 }

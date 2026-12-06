@@ -1,10 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search,
   Calendar,
   ChevronDown,
   ChevronRight,
-  MoreVertical,
   ExternalLink,
   Shield,
   FileText,
@@ -17,343 +16,95 @@ import {
   CheckSquare,
   Camera,
   Layers,
+  Trash2,
 } from 'lucide-react';
 import {
   DetailTabType,
   HistoryTaskItem,
   TaskStatus,
 } from '@/shared/types';
+import { STORAGE_KEYS } from '@/shared/constants';
 
-export const HistoryView: React.FC = () => {
+interface HistoryViewProps {
+  historyItems?: HistoryTaskItem[];
+  onDeleteHistoryItem?: (id: string) => void;
+  onClearAllHistory?: () => void;
+}
+
+export const HistoryView: React.FC<HistoryViewProps> = ({
+  historyItems: propHistoryItems,
+  onDeleteHistoryItem,
+  onClearAllHistory,
+}) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [timeFilter, setTimeFilter] = useState('All time');
   const [isTimeDropdownOpen, setIsTimeDropdownOpen] = useState(false);
-  const [selectedTaskId, setSelectedTaskId] = useState<string>('task-1');
+  const [selectedTaskId, setSelectedTaskId] = useState<string>('');
   const [activeDetailTab, setActiveDetailTab] = useState<DetailTabType>('overview');
+  const [copyResultMessage, setCopyResultMessage] = useState<string | null>(null);
+  const [storedHistoryItems, setStoredHistoryItems] = useState<HistoryTaskItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.CHAT_HISTORY);
+      if (saved) return JSON.parse(saved) as HistoryTaskItem[];
+    } catch {
+      // ignore invalid storage
+    }
+    return [];
+  });
 
-  // Realistic mock history items matching reference image
-  const initialHistoryItems: HistoryTaskItem[] = [
-    {
-      id: 'task-1',
-      title: 'Find security issues',
-      url: 'github.com/microsoft/vscode',
-      siteType: 'github',
-      status: 'Completed',
-      time: '2:14 PM',
-      dateGroup: 'Today',
-      fullTimestamp: 'Today, 2:14 PM',
-      summary:
-        'I found 14 open security-related issues in the Microsoft VS Code repository and summarized the key details.',
-      metrics: {
-        issuesFound: 14,
-        highSeverity: 3,
-        completionTime: '2m 14s',
-        taskSuccess: '100%',
-        piiRedacted: 0,
-      },
-      keyResults: [
-        {
-          id: 'res-1',
-          title: 'Potential XSS in Markdown Preview',
-          tags: ['security', 'xss', 'markdown'],
-          severity: 'High',
-        },
-        {
-          id: 'res-2',
-          title: 'Extension can access sensitive file paths',
-          tags: ['security', 'extension', 'filesystem'],
-          severity: 'Medium',
-        },
-        {
-          id: 'res-3',
-          title: 'Improper CSP configuration',
-          tags: ['security', 'csp', 'webview'],
-          severity: 'Medium',
-        },
-      ],
-      targetTab: {
-        title: 'GitHub — Issues',
-        url: 'github.com/microsoft/vscode',
-      },
-      conversationSnippets: [
-        {
-          role: 'user',
-          text: 'Find open security issues in microsoft/vscode repo and categorize their severity.',
-          time: '2:12 PM',
-        },
-        {
-          role: 'agent',
-          text: 'Navigated to github.com/microsoft/vscode/issues with filter "is:issue is:open label:security". Found 14 matching tickets and analyzed potential impact.',
-          time: '2:14 PM',
-        },
-      ],
-      actionsTrace: [
-        { stage: 'SEE', detail: 'Perception identified 28 UI elements (search input, filters, issue list).', status: 'ok' },
-        { stage: 'PROTECT', detail: 'Local privacy policy verified: Public open-source repository, 0 PII leaks.', status: 'ok' },
-        { stage: 'REASON', detail: 'Server reasoner determined filter query "label:security" and parsed list.', status: 'ok' },
-        { stage: 'ACT', detail: 'Local executor typed query and clicked submit button with tab lock.', status: 'ok' },
-        { stage: 'VERIFY', detail: 'Post-action frame captured: Verified issue listing matches filter criteria.', status: 'ok' },
-      ],
-    },
-    {
-      id: 'task-2',
-      title: 'Summarize video content',
-      url: 'youtube.com',
-      siteType: 'youtube',
-      status: 'Completed',
-      time: '11:32 AM',
-      dateGroup: 'Today',
-      fullTimestamp: 'Today, 11:32 AM',
-      summary:
-        'Extracted automated transcript, parsed core topics, and structured a 5-point executive summary without storing user watch history.',
-      metrics: {
-        issuesFound: 5,
-        highSeverity: 0,
-        completionTime: '1m 08s',
-        taskSuccess: '100%',
-        piiRedacted: 1,
-      },
-      keyResults: [
-        {
-          id: 'res-4',
-          title: 'Core architecture overview & benchmarks',
-          tags: ['summary', 'benchmarks'],
-          severity: 'Low',
-        },
-        {
-          id: 'res-5',
-          title: 'Key takeaways and roadmap highlights',
-          tags: ['roadmap', 'highlights'],
-          severity: 'Low',
-        },
-      ],
-      targetTab: {
-        title: 'YouTube — Tech Talk',
-        url: 'youtube.com/watch?v=demo',
-      },
-    },
-    {
-      id: 'task-3',
-      title: 'Fill college application form',
-      url: 'university.edu',
-      siteType: 'doc',
-      status: 'Paused',
-      time: '10:18 AM',
-      dateGroup: 'Today',
-      fullTimestamp: 'Today, 10:18 AM',
-      summary:
-        'Form fields identified and grounded. Execution paused to request user authorization before submitting profile details.',
-      metrics: {
-        issuesFound: 8,
-        highSeverity: 1,
-        completionTime: '45s',
-        taskSuccess: 'Paused',
-        piiRedacted: 4,
-      },
-      keyResults: [
-        {
-          id: 'res-6',
-          title: 'User confirmation required for final submit',
-          tags: ['auth', 'user-approval', 'form'],
-          severity: 'Medium',
-        },
-      ],
-      targetTab: {
-        title: 'University Portal — Application',
-        url: 'university.edu/admissions',
-      },
-    },
-    {
-      id: 'task-4',
-      title: 'Compare laptop prices',
-      url: 'amazon.in',
-      siteType: 'globe',
-      status: 'Completed',
-      time: '9:05 AM',
-      dateGroup: 'Today',
-      fullTimestamp: 'Today, 9:05 AM',
-      summary:
-        'Extracted pricing specifications across 4 models and structured a comparison matrix of RAM, processor, and battery ratings.',
-      metrics: {
-        issuesFound: 4,
-        highSeverity: 0,
-        completionTime: '1m 42s',
-        taskSuccess: '100%',
-        piiRedacted: 0,
-      },
-      keyResults: [
-        {
-          id: 'res-7',
-          title: 'Lowest price detected on model B',
-          tags: ['shopping', 'price-check'],
-          severity: 'Low',
-        },
-      ],
-      targetTab: {
-        title: 'Amazon.in — Laptops',
-        url: 'amazon.in/laptops',
-      },
-    },
-    {
-      id: 'task-5',
-      title: 'Analyze research paper',
-      url: 'arxiv.org',
-      siteType: 'globe',
-      status: 'Completed',
-      time: '6:20 PM',
-      dateGroup: 'Yesterday',
-      fullTimestamp: 'Yesterday, 6:20 PM',
-      summary:
-        'Analyzed PDF paper abstract and methodology sections. Synthesized experimental contributions into structured bullet points.',
-      metrics: {
-        issuesFound: 6,
-        highSeverity: 0,
-        completionTime: '2m 02s',
-        taskSuccess: '100%',
-        piiRedacted: 0,
-      },
-      keyResults: [
-        {
-          id: 'res-8',
-          title: 'Theoretical model convergence proof',
-          tags: ['arxiv', 'deep-learning'],
-          severity: 'Low',
-        },
-      ],
-      targetTab: {
-        title: 'arXiv — Paper Abstract',
-        url: 'arxiv.org/abs/2409.1234',
-      },
-    },
-    {
-      id: 'task-6',
-      title: 'Review pull requests',
-      url: 'github.com',
-      siteType: 'github',
-      status: 'Completed',
-      time: '4:11 PM',
-      dateGroup: 'Yesterday',
-      fullTimestamp: 'Yesterday, 4:11 PM',
-      summary:
-        'Reviewed 3 open pull requests, checked automated test statuses, and flagged merge conflict dependencies.',
-      metrics: {
-        issuesFound: 3,
-        highSeverity: 1,
-        completionTime: '1m 20s',
-        taskSuccess: '100%',
-        piiRedacted: 0,
-      },
-      keyResults: [
-        {
-          id: 'res-9',
-          title: 'CI test suite failure on PR #412',
-          tags: ['ci', 'tests', 'failing'],
-          severity: 'High',
-        },
-      ],
-      targetTab: {
-        title: 'GitHub — Pull Requests',
-        url: 'github.com/pulls',
-      },
-    },
-    {
-      id: 'task-7',
-      title: 'Find best learning resources',
-      url: 'youtube.com',
-      siteType: 'youtube',
-      status: 'Completed',
-      time: '12:03 PM',
-      dateGroup: 'Yesterday',
-      fullTimestamp: 'Yesterday, 12:03 PM',
-      summary:
-        'Compiled high-rating tutorials with timestamps, code links, and course summaries for React & TypeScript full-stack mastery.',
-      metrics: {
-        issuesFound: 7,
-        highSeverity: 0,
-        completionTime: '1m 55s',
-        taskSuccess: '100%',
-        piiRedacted: 0,
-      },
-      keyResults: [
-        {
-          id: 'res-10',
-          title: 'Top-ranked comprehensive playlist identified',
-          tags: ['tutorials', 'courses'],
-          severity: 'Low',
-        },
-      ],
-      targetTab: {
-        title: 'YouTube — Tutorials',
-        url: 'youtube.com/results',
-      },
-    },
-    {
-      id: 'task-8',
-      title: 'Summarize Python documentation',
-      url: 'docs.python.org',
-      siteType: 'doc',
-      status: 'Completed',
-      time: '8:44 PM',
-      dateGroup: 'Sep 20, 2026',
-      fullTimestamp: 'Sep 20, 2026, 8:44 PM',
-      summary:
-        'Extracted asyncio task groups and exception groups specifications and created a cheat sheet.',
-      metrics: {
-        issuesFound: 5,
-        highSeverity: 0,
-        completionTime: '1m 30s',
-        taskSuccess: '100%',
-        piiRedacted: 0,
-      },
-      keyResults: [
-        {
-          id: 'res-11',
-          title: 'TaskGroup exception handling best practices',
-          tags: ['python', 'asyncio'],
-          severity: 'Low',
-        },
-      ],
-      targetTab: {
-        title: 'Python Documentation',
-        url: 'docs.python.org/3/library/asyncio',
-      },
-    },
-    {
-      id: 'task-9',
-      title: 'Extract data from website',
-      url: 'example.com',
-      siteType: 'globe',
-      status: 'Failed',
-      time: '3:27 PM',
-      dateGroup: 'Sep 20, 2026',
-      fullTimestamp: 'Sep 20, 2026, 3:27 PM',
-      summary:
-        'Target element table was obscured by an unrecognized anti-bot CAPTCHA layer. Aborted locally to prevent false action execution.',
-      metrics: {
-        issuesFound: 0,
-        highSeverity: 2,
-        completionTime: '18s',
-        taskSuccess: 'Failed',
-        piiRedacted: 0,
-      },
-      keyResults: [
-        {
-          id: 'res-12',
-          title: 'CAPTCHA barrier blocked automated navigation',
-          tags: ['blocked', 'captcha', 'security'],
-          severity: 'High',
-        },
-      ],
-      targetTab: {
-        title: 'Example Domain',
-        url: 'example.com/data',
-      },
-    },
-  ];
+  useEffect(() => {
+    if (propHistoryItems !== undefined) {
+      setStoredHistoryItems(propHistoryItems);
+      return;
+    }
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.get([STORAGE_KEYS.CHAT_HISTORY], (items) => {
+        const list = items?.[STORAGE_KEYS.CHAT_HISTORY];
+        if (Array.isArray(list)) {
+          setStoredHistoryItems(list as HistoryTaskItem[]);
+        }
+      });
+    }
+  }, [propHistoryItems]);
+
+  const effectiveHistoryItems = propHistoryItems ?? storedHistoryItems;
+
+  const handleDeleteTask = (id: string) => {
+    if (onDeleteHistoryItem) {
+      onDeleteHistoryItem(id);
+      return;
+    }
+    const next = effectiveHistoryItems.filter((item) => item.id !== id);
+    setStoredHistoryItems(next);
+    try {
+      localStorage.setItem(STORAGE_KEYS.CHAT_HISTORY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.set({ [STORAGE_KEYS.CHAT_HISTORY]: next });
+    }
+  };
+
+  const handleClearAll = () => {
+    if (onClearAllHistory) {
+      onClearAllHistory();
+      return;
+    }
+    setStoredHistoryItems([]);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.CHAT_HISTORY);
+    } catch {
+      // ignore
+    }
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.set({ [STORAGE_KEYS.CHAT_HISTORY]: [] });
+    }
+  };
 
   // Filter items by search query and time range
   const filteredItems = useMemo(() => {
-    return initialHistoryItems.filter((item) => {
+    return effectiveHistoryItems.filter((item) => {
       const matchesSearch =
         item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         item.url.toLowerCase().includes(searchQuery.toLowerCase());
@@ -365,7 +116,7 @@ export const HistoryView: React.FC = () => {
       if (timeFilter === 'Past 7 days') return item.dateGroup === 'Today' || item.dateGroup === 'Yesterday';
       return true;
     });
-  }, [searchQuery, timeFilter]);
+  }, [effectiveHistoryItems, searchQuery, timeFilter]);
 
   // Group items by dateGroup
   const groupedItems = useMemo(() => {
@@ -380,7 +131,30 @@ export const HistoryView: React.FC = () => {
   }, [filteredItems]);
 
   const selectedTask =
-    initialHistoryItems.find((t) => t.id === selectedTaskId) || initialHistoryItems[0];
+    filteredItems.find((task) => task.id === selectedTaskId) ?? filteredItems[0] ?? null;
+
+  const handleCopyResults = async () => {
+    if (!selectedTask) return;
+
+    const results = JSON.stringify(
+      {
+        task_id: selectedTask.id,
+        target: selectedTask.url,
+        status: selectedTask.status,
+        metrics: selectedTask.metrics,
+        findings: selectedTask.keyResults,
+      },
+      null,
+      2
+    );
+
+    try {
+      await navigator.clipboard.writeText(results);
+      setCopyResultMessage('Results copied');
+    } catch {
+      setCopyResultMessage('Clipboard access is unavailable in this browser');
+    }
+  };
 
   const renderSiteIcon = (type: HistoryTaskItem['siteType']) => {
     switch (type) {
@@ -479,9 +253,9 @@ export const HistoryView: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 h-full flex flex-col bg-[#07080a] text-ivory-100 font-sans overflow-hidden">
+    <div className="history-view flex-1 h-full min-w-0 flex flex-col bg-[#07080a] text-ivory-100 font-sans overflow-hidden">
       {/* Top Header Bar from Reference */}
-      <header className="px-6 pt-5 pb-4 flex items-center justify-between border-b border-white/[0.06] shrink-0 bg-[#07080a]">
+      <header className="history-header px-6 pt-5 pb-4 flex items-center justify-between border-b border-white/[0.06] shrink-0 bg-[#07080a]">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-white font-sans">
             History
@@ -537,16 +311,29 @@ export const HistoryView: React.FC = () => {
               </div>
             )}
           </div>
+          {effectiveHistoryItems.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClearAll}
+              title="Clear all recorded history"
+              className="flex items-center gap-1.5 bg-[#11141d] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-rose-300 hover:border-rose-500/40 hover:bg-rose-500/10 transition-all"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear</span>
+            </button>
+          )}
         </div>
       </header>
 
       {/* Main Two-Column Layout */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="history-layout flex-1 flex overflow-hidden">
         {/* Left Column: Grouped History List */}
-        <div className="w-[380px] border-r border-white/[0.06] overflow-y-auto p-4 space-y-5 shrink-0 bg-[#07080a]">
+        <div className="history-list w-[380px] border-r border-white/[0.06] overflow-y-auto p-4 space-y-5 shrink-0 bg-[#07080a]">
           {Object.keys(groupedItems).length === 0 ? (
-            <div className="text-center py-12 text-xs text-ivory-muted/60">
-              No tasks match your search or filter.
+            <div className="text-center py-12 text-xs text-ivory-muted/60 px-3">
+              {effectiveHistoryItems.length === 0
+                ? 'No task history recorded yet. Run a task in Chat to save sanitized execution summaries here.'
+                : 'No tasks match your search or filter.'}
             </div>
           ) : (
             Object.entries(groupedItems).map(([dateGroup, items]) => (
@@ -557,7 +344,7 @@ export const HistoryView: React.FC = () => {
 
                 <div className="space-y-1.5">
                   {items.map((item) => {
-                    const isSelected = item.id === selectedTaskId;
+                    const isSelected = item.id === selectedTask?.id;
 
                     return (
                       <button
@@ -584,7 +371,7 @@ export const HistoryView: React.FC = () => {
                         <div className="flex items-center gap-2.5 shrink-0">
                           <div className="flex flex-col items-end">
                             {renderStatusBadge(item.status)}
-                            <span className="text-[9px] text-ivory-muted/50 mt-1">
+                            <span className="text-[11px] text-ivory-muted/50 mt-1">
                               {item.time}
                             </span>
                           </div>
@@ -606,26 +393,26 @@ export const HistoryView: React.FC = () => {
         </div>
 
         {/* Right Column: Selected Task Details */}
-        <div className="flex-1 overflow-y-auto p-6 bg-[#0a0c11]">
+        <div className="history-detail flex-1 min-w-0 overflow-y-auto p-6 bg-[#0a0c11]">
           {selectedTask && (
             <div className="max-w-2xl mx-auto space-y-5">
               {/* Task Header Card */}
-              <div className="flex items-start justify-between pb-2">
-                <div className="flex items-center gap-3.5">
+              <div className="history-detail-header flex items-start justify-between pb-2">
+                <div className="history-detail-title-group flex items-center gap-3.5">
                   <div className="w-11 h-11 rounded-2xl bg-[#141824] border border-white/10 flex items-center justify-center">
                     {renderSiteIcon(selectedTask.siteType)}
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="text-base font-semibold text-white">
                       {selectedTask.title}
                     </h2>
-                    <p className="text-xs text-ivory-muted/70 mt-0.5">
+                    <p className="text-xs text-ivory-muted/70 mt-0.5 break-all">
                       {selectedTask.url}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="history-detail-status flex items-center gap-3">
                   <div className="flex flex-col items-end">
                     {renderStatusBadge(selectedTask.status)}
                     <span className="text-[10px] text-ivory-muted/50 mt-1">
@@ -633,16 +420,18 @@ export const HistoryView: React.FC = () => {
                     </span>
                   </div>
                   <button
-                    title="Task options"
-                    className="p-1 rounded-lg hover:bg-white/5 text-ivory-muted hover:text-white transition-colors"
+                    type="button"
+                    onClick={() => handleDeleteTask(selectedTask.id)}
+                    title="Delete this task entry"
+                    className="p-1.5 rounded-lg hover:bg-rose-500/15 text-ivory-muted hover:text-rose-300 transition-colors"
                   >
-                    <MoreVertical className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
               {/* Detail Navigation Tabs */}
-              <div className="flex items-center gap-6 border-b border-white/[0.08] pb-1 text-xs">
+              <div className="history-detail-tabs flex items-center gap-6 border-b border-white/[0.08] pb-1 text-xs">
                 {[
                   { id: 'overview' as DetailTabType, label: 'Overview', icon: Layers },
                   { id: 'conversation' as DetailTabType, label: 'Conversation', icon: MessageSquare },
@@ -666,7 +455,7 @@ export const HistoryView: React.FC = () => {
                       <Icon className="w-3.5 h-3.5" />
                       <span>{tab.label}</span>
                       {isActive && (
-                        <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#e7d9bf] to-[#fbf8f2] rounded-full" />
+                        <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--accent)] rounded-full" />
                       )}
                     </button>
                   );
@@ -692,7 +481,7 @@ export const HistoryView: React.FC = () => {
                   </div>
 
                   {/* Metrics 4-Card Grid from Reference */}
-                  <div className="grid grid-cols-4 gap-2.5">
+                  <div className="history-metrics grid grid-cols-4 gap-2.5">
                     {/* Metric 1: Issues found */}
                     <div className="p-3.5 rounded-2xl bg-[#11141d] border border-white/[0.06] flex items-center gap-3">
                       <div className="w-7 h-7 rounded-lg bg-white/[0.04] flex items-center justify-center text-ivory-200 shrink-0">
@@ -756,7 +545,7 @@ export const HistoryView: React.FC = () => {
 
                   {/* Key Results Section from Reference */}
                   <div>
-                    <h3 className="text-xs font-semibold text-ivory-muted/80 uppercase tracking-wider mb-2 px-0.5">
+                    <h3 className="text-xs font-semibold text-ivory-muted/80 mb-2 px-0.5">
                       Key Results
                     </h3>
 
@@ -793,7 +582,7 @@ export const HistoryView: React.FC = () => {
 
                   {/* Target Tab Section from Reference */}
                   <div>
-                    <h3 className="text-xs font-semibold text-ivory-muted/80 uppercase tracking-wider mb-2 px-0.5">
+                    <h3 className="text-xs font-semibold text-ivory-muted/80 mb-2 px-0.5">
                       Target Tab
                     </h3>
 
@@ -886,10 +675,10 @@ export const HistoryView: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-semibold text-white">Full Structured Results</h4>
                     <button
-                      onClick={() => alert('Results copied to clipboard (Mock export)')}
+                      onClick={handleCopyResults}
                       className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/10 text-[11px] text-ivory-200 transition-colors"
                     >
-                      Copy JSON
+                      {copyResultMessage || 'Copy JSON'}
                     </button>
                   </div>
                   <pre className="p-3 rounded-xl bg-black/40 border border-white/5 text-[11px] font-mono text-ivory-muted/80 overflow-x-auto">
@@ -923,9 +712,9 @@ export const HistoryView: React.FC = () => {
 
                   <div className="relative aspect-video rounded-xl bg-[#161a26] border border-white/10 flex flex-col items-center justify-center p-6 text-center">
                     <Camera className="w-8 h-8 text-ivory-muted/40 mb-2" />
-                    <p className="text-xs text-ivory-200 font-medium">Visual Grounding Overlay</p>
+                    <p className="text-xs text-ivory-200 font-medium">Local Screenshot Privacy Policy</p>
                     <p className="text-[10px] text-ivory-muted/60 max-w-sm mt-1">
-                      14 interactive element boxes grounded. Sensitive input fields protected with solid-fill redaction before reasoner submission.
+                      Raw screenshots are not persisted in task history. Redacted PII tokens detected during run: {selectedTask.metrics.piiRedacted ?? 0}.
                     </p>
                   </div>
                 </div>

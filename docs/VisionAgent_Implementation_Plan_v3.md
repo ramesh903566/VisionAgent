@@ -830,3 +830,29 @@ Build the MVP first: **OCR + regex + validators + DOM signals + field context.**
 - OS/browser credential-store integration for the profile store
 - Advanced multi-tab workflows and CAPTCHA handoff to the user
 - Calibrated confidence scores for actions
+
+---
+
+# 6. Milestone Status Tracker
+
+| Milestone | Scope | Status |
+|---|---|---|
+| M1 | Backend Foundation & Reasoning API | COMPLETED |
+| M2 | Extension-to-Backend Integration | COMPLETED |
+| M3 | Local DOM Perception Pipeline | COMPLETED |
+| M4 | Real AI Providers & Multimodal Perception (with Consent Enforcement) | COMPLETED |
+| M5 | Safe Local Browser Action Execution | COMPLETED |
+| M6 | Verification and Self-Correction | COMPLETED |
+| M7 | Autonomous Multi-Step Agent Orchestrator | COMPLETED |
+| M8 | Evaluation, Benchmarking & Production Hardening | PENDING |
+
+### Milestone 7 Implementation Notes
+- **Orchestration Loop**: `PLAN → PERCEIVE → REASON → VALIDATE → EXECUTE → VERIFY → REPLAN` implemented in TypeScript (`extension/background/agent-orchestrator.ts`, `extension/shared/task-planner.ts`, `extension/background/tab-manager.ts`) and mirrored in Python (`src/visionagent/orchestrator/`).
+- **Default Limits**: `maxIterations=15`, `maxActions=25`, `maxRecoveryAttempts=2`, `maxConsecutiveFailures=3`, `maxDurationMs=300000`, `maxNoopThreshold=3`.
+- **Persistence & Recovery**: Sessions persist to `chrome.storage.local` and restore cleanly as `PAUSED` after service-worker restarts; stale consequential confirmation snapshots are discarded rather than executed blindly.
+- **Security Boundaries**: Content scripts are strictly rejected for privileged orchestration and consent controls; remote-vision and remote-text consents both default to `false`; consequential actions pause and forbid automated retry.
+
+### Dual-LLM Architecture Notes (M4/M7 Integration)
+- **Model A (Mandatory Local Ollama)**: `LocalPrivacyEngine` + `DeterministicDetector` + `ContextSanitizer` verify safety before every external call and fail closed (`LOCAL_PRIVACY_UNAVAILABLE`) when Ollama or the configured local privacy model is offline/missing.
+- **Model B (Optional Cloud Reasoning)**: Enforces independent sanitized text consent (`allow_cloud_text_context`) and screenshot consent (`allow_remote_screenshots`), prompt-injection isolation (`<UNTRUSTED_WEBPAGE_DATA>`), and final `OutboundPrivacyGuard` verification inside Gemini, OpenAI, and Anthropic adapters.
+- **Modes A/B/C & Fallback**: Supports `local_only`, `cloud_assisted`, and transparent `local_fallback` strictly to Ollama without ever silently switching cloud providers. API keys stay strictly in backend `.env`.

@@ -7,6 +7,15 @@ from visionagent_api.core.config import Settings
 from visionagent_api.main import create_app
 from visionagent_api.schemas.context import SanitizedContext, SanitizedElement
 from visionagent_api.schemas.reasoning import ReasoningRequest
+from visionagent_api.services.model_preferences import reset_runtime_registry
+
+
+@pytest.fixture(autouse=True)
+def clean_runtime_registry():
+    """Ensure clean runtime model registry per test."""
+    reset_runtime_registry()
+    yield
+    reset_runtime_registry()
 
 
 @pytest.fixture

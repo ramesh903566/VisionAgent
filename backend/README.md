@@ -170,6 +170,23 @@ Key environment variables:
 | `VISIONAGENT_CORS_ORIGINS` | `http://localhost:5173,...` | Allowed CORS origins (Vite dev, extension ID) |
 | `VISIONAGENT_PROVIDER` | `rule` | Active reasoner (`rule`, `gemini`, `openai`, `anthropic`, `ollama`) |
 | `VISIONAGENT_TIMEOUT_SECONDS` | `15.0` | Provider execution timeout limit |
+| `VISIONAGENT_GEMINI_API_KEY` | None | Google Gemini API key (or `GEMINI_API_KEY`) |
+| `VISIONAGENT_GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model identifier |
+| `VISIONAGENT_OPENAI_API_KEY` | None | OpenAI API key (or `OPENAI_API_KEY`) |
+| `VISIONAGENT_OPENAI_MODEL` | `gpt-4o` | OpenAI model identifier |
+| `VISIONAGENT_ANTHROPIC_API_KEY` | None | Anthropic API key (or `ANTHROPIC_API_KEY`) |
+| `VISIONAGENT_ANTHROPIC_MODEL` | `claude-sonnet-5-5` | Anthropic model identifier |
+| `VISIONAGENT_OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama endpoint base URL |
+| `VISIONAGENT_OLLAMA_MODEL` | `llama3.2-vision` | Local multimodal Ollama model |
+| `VISIONAGENT_FALLBACK_TO_RULE` | `false` | When true, gracefully falls back to RuleProvider if AI provider is unavailable |
+
+### Multimodal Reasoning & Visual Perception
+When a viewport screenshot is provided (`screenshot` object with `data_base64`, `mime_type`, `width`, `height`), VisionAgent:
+1. Validates base64 data and image dimensions.
+2. Extracts visual text using `VisualPerceiver` (RapidOCR & OpenCV) and generates `OCRRegion` bounding boxes.
+3. Grounds visual regions to interactive DOM elements using IoU (Intersection-over-Union) overlap.
+4. Formats inline multimodal image payloads for the active AI model (Gemini inline data, OpenAI image_url, Anthropic image block, Ollama images array).
+5. Strictly enforces JSON schema validation on the output into an `ActionProposal`.
 
 ### Running the API Server
 ```bash
@@ -182,15 +199,19 @@ Interactive documentation is available at:
 
 ### Running Tests and Linting
 ```bash
-# Run complete test suite (64 tests)
-PYTHONPATH=backend/src pytest backend/tests
+# Run complete backend and E2E test suite (103 tests)
+PYTHONPATH=backend/src:src pytest
 
 # Run linter
-ruff check backend/src backend/tests
+ruff check backend/src backend/tests tests src
 
 # Verify formatting
-ruff format --check backend/src backend/tests
+ruff format --check backend/src backend/tests tests src
 ```
+
+### Tested vs Mocked Provider Connectivity
+- **Automated CI Tests**: Unit tests in `backend/tests/unit/test_providers.py` and E2E Playwright tests in `tests/test_browser_perception_e2e.py` use local mocked `httpx` transports to verify full JSON schema generation, transient 503 backoff retries, error handling, and visual grounding deterministically without external API costs or credential dependencies.
+- **Live Provider Testing**: When valid API keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) or a running local Ollama daemon are provided, the backend `/health` endpoint genuinely queries upstream model endpoints and returns `provider_connected: true`, and `/v1/reason` executes genuine multimodal inference. If unconfigured, `/health` truthfully reports `status: "degraded", provider_connected: false`.
 
 ---
 

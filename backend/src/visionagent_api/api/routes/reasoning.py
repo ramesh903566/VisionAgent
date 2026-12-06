@@ -4,14 +4,17 @@ from fastapi import APIRouter, Depends
 
 from visionagent_api.core.config import Settings, get_settings
 from visionagent_api.schemas.reasoning import ReasoningRequest, ReasoningResponse
+from visionagent_api.services.model_preferences import get_runtime_registry
 from visionagent_api.services.reasoning_service import ReasoningService
 
 router = APIRouter(prefix="/v1", tags=["Reasoning"])
 
 
 def get_reasoning_service(settings: Settings = Depends(get_settings)) -> ReasoningService:
-    """Dependency provider for ReasoningService."""
-    return ReasoningService(settings=settings)
+    """Dependency provider for ReasoningService using runtime dual-model configuration."""
+    registry = get_runtime_registry(settings)
+    effective = registry.to_effective_settings(settings)
+    return ReasoningService(settings=effective, registry=registry)
 
 
 @router.post(

@@ -14,6 +14,10 @@
 import {
   BackendClientError,
   CapabilitiesResponse,
+  DualModelConfigResponse,
+  DualModelHealthResponse,
+  DualModelPreferences,
+  DualModelPrivacyStatus,
   HealthResponse,
   ReasoningRequest,
   ReasoningResponse,
@@ -57,6 +61,63 @@ export class BackendClient {
   }
 
   /**
+   * Retrieve Dual-LLM configuration, consent settings, and local privacy engine status.
+   */
+  async getModelConfig(): Promise<Result<DualModelConfigResponse>> {
+    return this.request<DualModelConfigResponse>('/v1/models/config', {
+      method: 'GET',
+    });
+  }
+
+  /**
+   * Check local Ollama privacy model health and cloud provider health.
+   */
+  async getModelsHealth(): Promise<Result<DualModelHealthResponse>> {
+    return this.request<DualModelHealthResponse>('/v1/models/health', {
+      method: 'GET',
+    });
+  }
+
+  /**
+   * Update non-secret model selection, fallback, and independent consent flags.
+   */
+  async updateModelPreferences(
+    prefs: Partial<DualModelPreferences>
+  ): Promise<Result<{ ok: boolean; preferences: DualModelPreferences }>> {
+    return this.request<{ ok: boolean; preferences: DualModelPreferences }>(
+      '/v1/models/preferences',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(prefs),
+      }
+    );
+  }
+
+  /**
+   * Test live connection for Ollama or configured cloud provider.
+   */
+  async testProviderConnection(
+    provider: 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'rule',
+    model?: string
+  ): Promise<Result<{ provider: string; model?: string; connected: boolean; details?: Record<string, unknown> }>> {
+    return this.request('/v1/models/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, model }),
+    });
+  }
+
+  /**
+   * Retrieve status of the most recent local privacy inspection.
+   */
+  async getPrivacyStatus(): Promise<Result<DualModelPrivacyStatus>> {
+    return this.request<DualModelPrivacyStatus>('/v1/privacy/status', {
+      method: 'GET',
+    });
+  }
+
+  /**
    * Check backend status and return normalized BackendStatus for UI components.
    */
   async getStatus(): Promise<{
@@ -89,21 +150,33 @@ export class BackendClient {
   /**
    * Submit sanitized perception context to request a structured browser action proposal.
    */
-  async reason(request: ReasoningRequest): Promise<Result<ReasoningResponse>> {
+  async reason(
+    request: ReasoningRequest,
+    options?: { dualModel?: boolean }
+  ): Promise<Result<ReasoningResponse>> {
     // 1. Pre-flight client boundary validation (fail-closed before transmission)
     const clientSanityCheck = this.validateInboundSanitizedRequest(request);
     if (!clientSanityCheck.ok) {
       return clientSanityCheck;
     }
 
-    // 2. Transmit to backend POST /v1/reason
-    return this.request<ReasoningResponse>('/v1/reason', {
+    // 2. Transmit to backend POST /v1/dual/reason or /v1/reason
+    // Note: backend /v1/reason also enforces DualModelOrchestrator for all cloud providers.
+    const endpoint = options?.dualModel ? '/v1/dual/reason' : '/v1/reason';
+    return this.request<ReasoningResponse>(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(request),
     });
+  }
+
+  /**
+   * Explicitly invoke Dual-LLM reasoning endpoint (/v1/dual/reason).
+   */
+  async dualReason(request: ReasoningRequest): Promise<Result<ReasoningResponse>> {
+    return this.reason(request, { dualModel: true });
   }
 
   /**
@@ -142,37 +215,131 @@ export class BackendClient {
       };
     }
 
-    // Defense-in-depth: check for raw email in task before network transmission
     const rawEmailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
-    if (rawEmailRegex.test(request.task)) {
+    const credentialRegexes = [
+      /\bsk-[A-Za-z0-9_-]{16,}\b/,
+      /\bsk-ant-[A-Za-z0-9_-]{16,}\b/,
+      /\bAIza[0-9A-Za-z-_]{30,}\b/,
+      /\b(?:AKIA|ASIA|AROA|AIDA|ANPA|ANVA|APKA)[0-9A-Z]{16}\b/,
+      /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+      /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
+      /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/,
+      /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
+      /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}\b/i,
+    ];
+
+    const hasRawSecretOrEmail = (text: string | null | undefined): boolean => {
+      if (!text) return false;
+      const trimmed = text.trim();
+      if (/^\[[A-Z0-9_]+\]$/.test(trimmed)) return false;
+      if (rawEmailRegex.test(trimmed)) return true;
+      return credentialRegexes.some((rx) => rx.test(trimmed));
+    };
+
+    if (hasRawSecretOrEmail(request.task)) {
       return {
         ok: false,
         error: {
           code: 'PRIVACY_VIOLATION',
           message:
-            'Privacy boundary violation: Task text contains an unredacted email address. Redact on-device first.',
+            'Privacy boundary violation: Task text contains an unredacted email address or credential. Redact on-device first.',
         },
       };
+    }
+
+    if (
+      hasRawSecretOrEmail(request.context.page_title) ||
+      hasRawSecretOrEmail(request.context.url_sanitized) ||
+      hasRawSecretOrEmail(request.verification_feedback)
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'PRIVACY_VIOLATION',
+          message:
+            'Privacy boundary violation: Page metadata or feedback contains unredacted PII or credentials.',
+        },
+      };
+    }
+
+    if (request.previous_action) {
+      const prevFields = [
+        request.previous_action.reason,
+        request.previous_action.value_ref,
+        request.previous_action.option,
+      ];
+      if (prevFields.some((f) => hasRawSecretOrEmail(f))) {
+        return {
+          ok: false,
+          error: {
+            code: 'PRIVACY_VIOLATION',
+            message:
+              'Privacy boundary violation: previous_action contains unredacted PII or credentials.',
+          },
+        };
+      }
+    }
+
+    if (request.ocr_regions) {
+      for (const region of request.ocr_regions) {
+        if (hasRawSecretOrEmail(region.text)) {
+          return {
+            ok: false,
+            error: {
+              code: 'PRIVACY_VIOLATION',
+              message:
+                'Privacy boundary violation: OCR region contains unredacted PII or credentials.',
+            },
+          };
+        }
+      }
     }
 
     // Reject raw passwords or exposed secrets in element values
     if (request.context.elements) {
       for (const elem of request.context.elements) {
-        if (elem.value && !elem.value.startsWith('[') && elem.label) {
-          const lblLower = elem.label.toLowerCase();
-          if (
-            lblLower.includes('password') ||
-            lblLower.includes('passwd') ||
-            lblLower.includes('cvv') ||
-            lblLower.includes('pin')
-          ) {
+        if (hasRawSecretOrEmail(elem.label)) {
+          return {
+            ok: false,
+            error: {
+              code: 'PRIVACY_VIOLATION',
+              message:
+                'Privacy boundary violation: Element label contains unredacted PII or credentials.',
+            },
+          };
+        }
+        if (elem.value && !elem.value.startsWith('[')) {
+          if (hasRawSecretOrEmail(elem.value)) {
             return {
               ok: false,
               error: {
                 code: 'PRIVACY_VIOLATION',
-                message: `Privacy boundary violation: Sensitive field '${elem.label}' contains unredacted value.`,
+                message:
+                  'Privacy boundary violation: Element value contains unredacted PII or credentials.',
               },
             };
+          }
+          if (elem.label) {
+            const lblLower = elem.label.toLowerCase();
+            if (
+              lblLower.includes('password') ||
+              lblLower.includes('passwd') ||
+              lblLower.includes('cvv') ||
+              lblLower.includes('cvc') ||
+              /\bpin\b/.test(lblLower) ||
+              /\botp\b/.test(lblLower) ||
+              lblLower.includes('recovery code') ||
+              lblLower.includes('api key') ||
+              lblLower.includes('secret')
+            ) {
+              return {
+                ok: false,
+                error: {
+                  code: 'PRIVACY_VIOLATION',
+                  message: `Privacy boundary violation: Sensitive field '${elem.label}' contains unredacted value.`,
+                },
+              };
+            }
           }
         }
       }

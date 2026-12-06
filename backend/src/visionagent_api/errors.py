@@ -80,6 +80,22 @@ class ProviderUnavailableError(VisionAgentBaseException):
         )
 
 
+class ProviderRateLimitError(ProviderUnavailableError):
+    """Raised when the AI provider rate limit is exceeded (HTTP 429)."""
+
+    def __init__(
+        self,
+        message: str = "AI provider rate limit exceeded",
+        details: dict[str, Any] | None = None,
+    ):
+        super().__init__(
+            message=message,
+            details=details,
+        )
+        self.code = "RATE_LIMIT_EXCEEDED"
+        self.status_code = 429
+
+
 class ProviderTimeoutError(VisionAgentBaseException):
     """Raised when the reasoning provider exceeds the configured execution timeout."""
 

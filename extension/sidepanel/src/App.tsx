@@ -5,21 +5,47 @@ import { RightPanel } from './components/RightPanel';
 import { HistoryView } from './components/HistoryView';
 import { TabsView } from './components/TabsView';
 import { SettingsView } from './components/SettingsView';
+import { readThemeMode } from '@/shared/theme';
 import {
   ActionProposal,
   AgentPipelineStage,
   AgentStatus,
   BackendStatus,
   ChatMessage,
+  HistoryTaskItem,
   NavigationTab,
   PinnedTab,
-  SanitizedContext,
   TargetTab,
   TaskExecutionResult,
+  TaskSubmissionOptions,
+  ExecutionResult,
+  OrchestrationProgressEvent,
+  OrchestratorSession,
+  ThemeMode,
+  VoiceAgentSettings,
 } from '@/shared/types';
 import { BackendClient } from '@/shared/backend-client';
-import { ActionProposalValidator } from '@/shared/action-validator';
+import { STORAGE_KEYS } from '@/shared/constants';
+import { readVoiceAgentSettings } from '@/shared/voice-agent-settings';
 import { ShieldCheck, X } from 'lucide-react';
+
+function sanitizeHistoryText(input: string): string {
+  return input
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[EMAIL_REDACTED]')
+    .replace(/\b(?:\+?91[\s-]?)?[6-9]\d{9}\b/g, '[PHONE_REDACTED]')
+    .replace(/\b(?:\+?1[\s-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g, '[PHONE_REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{20,}\b/g, '[SECRET_REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z-_]{35}\b/g, '[SECRET_REDACTED]');
+}
+
+function sanitizeHistoryUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl.split('?')[0];
+  }
+}
 
 function generateUuid(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -36,10 +62,128 @@ export const App: React.FC = () => {
   const [activeNav, setActiveNav] = useState<NavigationTab>('chat');
   const [chatTitle, setChatTitle] = useState('New Chat');
   const [status, setStatus] = useState<AgentStatus>('Ready');
+  const [themeMode, setThemeMode] = useState<ThemeMode>(readThemeMode);
+  const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>(() =>
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: light)').matches
+      ? 'light'
+      : 'dark'
+  );
   const [currentStage, setCurrentStage] = useState<AgentPipelineStage | undefined>(undefined);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
   const [useLiveBackend, setUseLiveBackend] = useState<boolean>(true);
+  const [multiStepMode, setMultiStepMode] = useState<boolean>(true);
+  const [activeSession, setActiveSession] = useState<OrchestratorSession | null>(null);
+  const [historyItems, setHistoryItems] = useState<HistoryTaskItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.CHAT_HISTORY);
+      if (saved) return JSON.parse(saved) as HistoryTaskItem[];
+    } catch {
+      // ignore invalid storage
+    }
+    return [];
+  });
+  const [remoteVisionConsent, setRemoteVisionConsent] = useState<boolean>(false);
+  const [voiceAgentSettings, setVoiceAgentSettings] =
+    useState<VoiceAgentSettings>(readVoiceAgentSettings);
+
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get(['visionagent_remote_vision_consent'], (items) => {
+        setRemoteVisionConsent(items?.visionagent_remote_vision_consent === true);
+      });
+      const listener = (changes: { [key: string]: chrome.storage.StorageChange }, areaName: string) => {
+        if (areaName === 'local' && changes['visionagent_remote_vision_consent']) {
+          setRemoteVisionConsent(changes['visionagent_remote_vision_consent'].newValue === true);
+        }
+      };
+      chrome.storage.onChanged.addListener(listener);
+      return () => chrome.storage.onChanged.removeListener(listener);
+    }
+  }, []);
+
+  // Restore unfinished orchestration sessions on mount & listen for real-time progress events
+  useEffect(() => {
+    if (typeof chrome === 'undefined' || !chrome.runtime) return;
+
+    if (chrome.runtime.sendMessage) {
+      chrome.runtime.sendMessage(
+        { type: 'GET_ORCHESTRATION_STATE', payload: {} },
+        (res?: { success?: boolean; sessions?: OrchestratorSession[] }) => {
+          if (chrome.runtime.lastError) return;
+          if (res?.success && Array.isArray(res.sessions) && res.sessions.length > 0) {
+            const latest = [...res.sessions].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+            if (
+              latest &&
+              latest.status !== 'COMPLETED' &&
+              latest.status !== 'FAILED' &&
+              latest.status !== 'CANCELLED'
+            ) {
+              setActiveSession(latest);
+            }
+          }
+        }
+      );
+    }
+
+    if (chrome.storage?.local) {
+      chrome.storage.local.get([STORAGE_KEYS.CHAT_HISTORY], (data) => {
+        if (chrome.runtime.lastError) return;
+        const stored = data?.[STORAGE_KEYS.CHAT_HISTORY];
+        if (Array.isArray(stored)) {
+          setHistoryItems(stored as HistoryTaskItem[]);
+        }
+      });
+    }
+
+    if (chrome.runtime.onMessage) {
+      const progressListener = (msg: { type?: string; payload?: OrchestrationProgressEvent }) => {
+        if (msg?.type === 'ORCHESTRATION_PROGRESS' && msg.payload) {
+          const ev = msg.payload;
+          setActiveSession((prev) =>
+            prev && prev.taskId === ev.taskId
+              ? {
+                  ...prev,
+                  status: ev.status,
+                  plan: ev.plan,
+                  currentAction: ev.currentAction,
+                  lastVerification: ev.lastVerification,
+                  iteration: ev.iteration,
+                  actionCount: ev.actionCount,
+                  updatedAt: Date.now(),
+                }
+              : prev
+          );
+
+          if (ev.status === 'PERCEIVING') {
+            setStatus('Seeing');
+            setCurrentStage('SEE');
+          } else if (ev.status === 'REASONING' || ev.status === 'REPLANNING') {
+            setStatus('Reasoning');
+            setCurrentStage('REASON');
+          } else if (ev.status === 'EXECUTING') {
+            setStatus('Acting');
+            setCurrentStage('ACT');
+          } else if (ev.status === 'VERIFYING') {
+            setStatus('Verifying');
+            setCurrentStage('VERIFY');
+          } else if (
+            ev.status === 'COMPLETED' ||
+            ev.status === 'FAILED' ||
+            ev.status === 'CANCELLED' ||
+            ev.status === 'PAUSED' ||
+            ev.status === 'AWAITING_CONFIRMATION'
+          ) {
+            setStatus('Ready');
+            setCurrentStage(undefined);
+          }
+        }
+      };
+      chrome.runtime.onMessage.addListener(progressListener);
+      return () => chrome.runtime.onMessage.removeListener(progressListener);
+    }
+  }, []);
   const [backendStatus, setBackendStatus] = useState<BackendStatus>({
     available: false,
     provider: 'offline',
@@ -160,6 +304,21 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [checkHealth]);
 
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: light)');
+    const updateSystemTheme = (event: MediaQueryListEvent) => {
+      setSystemTheme(event.matches ? 'light' : 'dark');
+    };
+
+    mediaQuery.addEventListener('change', updateSystemTheme);
+    return () => mediaQuery.removeEventListener('change', updateSystemTheme);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme =
+      themeMode === 'system' ? systemTheme : themeMode;
+  }, [themeMode, systemTheme]);
+
   // Detect real Chrome tabs if running inside Chromium extension
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
@@ -194,135 +353,63 @@ export const App: React.FC = () => {
 
   const executeTaskViaExtension = (
     text: string,
-    tabId?: number | string
+    tabId?: number | string,
+    options: TaskSubmissionOptions = {}
   ): Promise<TaskExecutionResult> => {
-    return new Promise((resolve) => {
-      const taskId = generateUuid();
-      const conversationId = generateUuid();
-      const targetTabId = tabId ?? 1;
+    const taskId = generateUuid();
+    const conversationId = generateUuid();
+    const targetTabId = tabId ?? selectedTabId ?? 1;
 
-      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-        chrome.runtime.sendMessage(
-          {
-            type: 'SUBMIT_TASK',
-            payload: {
-              conversationId,
-              taskId,
-              targetTabId,
-              task: text,
-            },
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+      return Promise.resolve({
+        success: false,
+        taskId,
+        stage: 'SEE',
+        message: 'Load VisionAgent in Chrome to inspect and act on browser tabs.',
+        executionStatus: 'FAILED',
+        error: 'EXTENSION_RUNTIME_UNAVAILABLE',
+      });
+    }
+
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        {
+          type: 'SUBMIT_TASK',
+          payload: {
+            conversationId,
+            taskId,
+            targetTabId,
+            task: text,
+            includeScreenshot: remoteVisionConsent,
+            autoExecute: options.autoExecute,
           },
-          (res: TaskExecutionResult) => {
-            if (chrome.runtime.lastError || !res) {
-              resolve(executeTaskDirectly(text, taskId, conversationId, targetTabId));
-            } else {
-              resolve(res);
-            }
+        },
+        (response: TaskExecutionResult) => {
+          if (chrome.runtime.lastError || !response) {
+            resolve({
+              success: false,
+              taskId,
+              stage: 'SEE',
+              message:
+                chrome.runtime.lastError?.message ||
+                'The VisionAgent extension service worker did not respond.',
+              executionStatus: 'FAILED',
+              error: 'EXTENSION_RUNTIME_UNAVAILABLE',
+            });
+            return;
           }
-        );
-      } else {
-        resolve(executeTaskDirectly(text, taskId, conversationId, targetTabId));
-      }
+          resolve(response);
+        }
+      );
     });
   };
 
-  const executeTaskDirectly = async (
+  const handleSendMessage = async (
     text: string,
-    taskId = generateUuid(),
-    conversationId = generateUuid(),
-    targetTabId: number | string = 1
-  ): Promise<TaskExecutionResult> => {
-    const client = new BackendClient();
-    const activeTab = targetTabs.find((t) => t.id === targetTabId);
-    const sanitizedUrl = activeTab?.url ? activeTab.url.split('?')[0] : 'https://example.com';
+    options: TaskSubmissionOptions = {}
+  ) => {
+    if (status !== 'Ready' || !text.trim()) return;
 
-    const context: SanitizedContext = {
-      page_title: activeTab?.title || 'Active Page',
-      url_sanitized: sanitizedUrl,
-      elements: [
-        {
-          id: 1,
-          type: 'button',
-          label: 'Submit Application',
-          value: null,
-        },
-        {
-          id: 2,
-          type: 'input',
-          label: 'Search keywords',
-          value: null,
-        },
-      ],
-      image_included: false,
-    };
-
-    try {
-      const result = await client.reason({
-        conversation_id: conversationId,
-        task_id: taskId,
-        target_tab_id: targetTabId.toString(),
-        task: text,
-        context,
-      });
-
-      if (!result.ok) {
-        const isPrivacy = result.error.code === 'PRIVACY_VIOLATION';
-        return {
-          success: false,
-          taskId,
-          stage: isPrivacy ? 'PROTECT' : 'REASON',
-          message: result.error.message,
-          executionStatus: isPrivacy ? 'PRIVACY_REJECTED' : 'FAILED',
-          error: result.error.code,
-        };
-      }
-
-      const proposal: ActionProposal = result.data;
-      const validation = ActionProposalValidator.validate(proposal, context);
-      if (!validation.valid) {
-        return {
-          success: false,
-          taskId,
-          stage: 'REASON',
-          message: `Action proposal validation rejected: ${validation.error}`,
-          executionStatus: 'FAILED',
-          error: validation.code || 'ACTION_VALIDATION_ERROR',
-        };
-      }
-
-      let statusMsg = `Proposed action '${proposal.action}'`;
-      if (proposal.element_id !== undefined && proposal.element_id !== null) {
-        statusMsg += ` on element #${proposal.element_id}`;
-      }
-      if (proposal.reason) {
-        statusMsg += `: ${proposal.reason}`;
-      }
-      statusMsg += ' [Execution pending local browser executor].';
-
-      return {
-        success: true,
-        taskId,
-        stage: 'ACT',
-        actionProposal: proposal,
-        provider: result.data.provider,
-        confidence: proposal.confidence,
-        message: statusMsg,
-        executionStatus: 'PROPOSED_NOT_EXECUTED',
-      };
-    } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      return {
-        success: false,
-        taskId,
-        stage: 'REASON',
-        message: errorMsg,
-        executionStatus: 'FAILED',
-        error: 'CLIENT_EXCEPTION',
-      };
-    }
-  };
-
-  const handleSendMessage = async (text: string) => {
     const userMsg: ChatMessage = {
       id: Date.now().toString(),
       sender: 'user',
@@ -334,6 +421,21 @@ export const App: React.FC = () => {
     if (chatTitle === 'New Chat') {
       const generated = text.slice(0, 24) + (text.length > 24 ? '...' : '');
       setChatTitle(generated);
+    }
+
+    if (options.autoExecute && !useLiveBackend) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-voice-blocked`,
+          sender: 'agent',
+          text: 'Voice task execution requires Live Backend Mode. This task was not run.',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          executionStatus: 'FAILED',
+          error: 'LIVE_BACKEND_REQUIRED',
+        },
+      ]);
+      return;
     }
 
     // Lock the selected target tab during execution
@@ -395,7 +497,128 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Live Backend Mode: SEE -> PROTECT -> REASON -> ACT (Proposed)
+    // Multi-step Autonomous Orchestrator Path (Milestone 7)
+    const shouldRunMultiStep =
+      (options.multiStep !== undefined ? options.multiStep : multiStepMode) && !options.autoExecute;
+
+    if (
+      shouldRunMultiStep &&
+      typeof chrome !== 'undefined' &&
+      chrome.runtime?.sendMessage
+    ) {
+      const taskId = generateUuid();
+      const conversationId = generateUuid();
+      const targetTabId = selectedTabId ?? 1;
+
+      setStatus('Reasoning');
+      setCurrentStage('REASON');
+
+      const res = await new Promise<{ success?: boolean; session?: OrchestratorSession; error?: string }>(
+        (resolve) => {
+          chrome.runtime.sendMessage(
+            {
+              type: 'START_ORCHESTRATION',
+              payload: {
+                conversationId,
+                taskId,
+                targetTabId,
+                goal: text,
+                limits: options.limits,
+                autoExecute: true,
+              },
+            },
+            (response) => {
+              if (chrome.runtime.lastError || !response) {
+                resolve({
+                  success: false,
+                  error:
+                    chrome.runtime.lastError?.message ||
+                    'Service worker did not respond to START_ORCHESTRATION.',
+                });
+                return;
+              }
+              resolve(response);
+            }
+          );
+        }
+      );
+
+      setStatus('Ready');
+      setCurrentStage(undefined);
+      if (selectedTabId) {
+        setTargetTabs((prev) =>
+          prev.map((t) => (t.id === selectedTabId ? { ...t, isLocked: false } : t))
+        );
+      }
+
+      if (res.success && res.session) {
+        const s = res.session;
+        setActiveSession(s);
+        const completedCount = s.plan.subgoals.filter((sg) => sg.status === 'completed').length;
+        const summaryText =
+          s.status === 'COMPLETED'
+            ? `Autonomous task completed (${completedCount}/${s.plan.subgoals.length} subgoals verified across ${s.iteration} iterations).`
+            : s.status === 'AWAITING_CONFIRMATION'
+              ? `Task paused before consequential action '${s.pendingConsequentialAction?.proposal.action}'. Please confirm or cancel in the plan panel.`
+              : s.error || `Task stopped with status: ${s.status}`;
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: (Date.now() + 1).toString(),
+            sender: 'agent',
+            text: summaryText,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            stage: s.status === 'COMPLETED' ? 'VERIFY' : 'ACT',
+            isMock: false,
+            actionProposal: s.currentAction,
+            plan: s.plan,
+            orchestrationStatus: s.status,
+            executionStatus:
+              s.status === 'COMPLETED'
+                ? 'TASK_COMPLETED'
+                : s.status === 'AWAITING_CONFIRMATION'
+                  ? 'AWAITING_CONFIRMATION'
+                  : s.status === 'CANCELLED'
+                    ? 'CANCELLED'
+                    : 'FAILED',
+            verificationStatus: s.lastVerification?.status,
+            verificationExplanation: s.lastVerification?.explanation,
+            error: s.error,
+          },
+        ]);
+        recordSanitizedTaskHistory({
+          id: s.taskId,
+          goal: s.goal,
+          summary: summaryText,
+          status:
+            s.status === 'COMPLETED'
+              ? 'Completed'
+              : s.status === 'PAUSED' || s.status === 'AWAITING_CONFIRMATION'
+                ? 'Paused'
+                : 'Failed',
+          tabId: s.targetTabId,
+          durationMs: Date.now() - s.startTime,
+        });
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: (Date.now() + 1).toString(),
+            sender: 'agent',
+            text: `Orchestration failed: ${res.error || 'Unknown error'}`,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            stage: 'REASON',
+            isMock: false,
+            executionStatus: 'FAILED',
+            error: res.error,
+          },
+        ]);
+      }
+      return;
+    }
+
+    // Single-step Live Backend Mode: SEE -> PROTECT -> REASON -> ACT (Proposed)
     setStatus('Seeing');
     setCurrentStage('SEE');
 
@@ -407,7 +630,7 @@ export const App: React.FC = () => {
     setStatus('Reasoning');
     setCurrentStage('REASON');
 
-    const result = await executeTaskViaExtension(text, selectedTabId ?? 1);
+    const result = await executeTaskViaExtension(text, selectedTabId ?? 1, options);
 
     // Advance to ACT stage
     setStatus('Acting');
@@ -426,23 +649,48 @@ export const App: React.FC = () => {
     }
 
     if (result.success && result.actionProposal) {
+      const isVerified = result.details?.verified === true;
+      const isFailedVerification = result.executionStatus === 'VERIFICATION_FAILED';
       const agentReply: ChatMessage = {
         id: (Date.now() + 1).toString(),
         sender: 'agent',
         text:
           result.message ||
-          `Backend generated validated proposal: ${result.actionProposal.action}. Execution subsystem pending (Milestone 5).`,
+          `Backend generated validated proposal: ${result.actionProposal.action}.`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        stage: 'ACT',
+        stage: result.stage || 'ACT',
         isMock: false,
         confidence: result.confidence ?? 1.0,
         actionProposal: result.actionProposal,
         provider: result.provider,
+        screenshotAttached: result.screenshotAttached,
         executionStatus: result.executionStatus || 'PROPOSED_NOT_EXECUTED',
-        elementsFound: 2,
-        piiRedacted: 0,
+        verificationStatus: isVerified ? 'VERIFIED' : isFailedVerification ? 'VERIFICATION_FAILED' : undefined,
+        verificationExplanation: typeof result.details?.verificationExplanation === 'string' ? result.details.verificationExplanation : undefined,
+        elementsFound:
+          typeof result.details?.elementsCount === 'number'
+            ? result.details.elementsCount
+            : result.actionProposal?.element_id ? 1 : 2,
+        piiRedacted:
+          typeof result.details?.redactedTokensCount === 'number'
+            ? result.details.redactedTokensCount
+            : 0,
       };
       setMessages((prev) => [...prev, agentReply]);
+      recordSanitizedTaskHistory({
+        id: result.taskId,
+        goal: text,
+        summary: agentReply.text,
+        status:
+          result.executionStatus === 'AWAITING_CONFIRMATION'
+            ? 'Paused'
+            : result.success
+              ? 'Completed'
+              : 'Failed',
+        tabId: selectedTabId ?? 1,
+        piiRedacted: agentReply.piiRedacted,
+        elementsCount: agentReply.elementsFound,
+      });
     } else {
       const agentReply: ChatMessage = {
         id: (Date.now() + 1).toString(),
@@ -459,23 +707,361 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleRunQuickAction = (actionType: 'capture' | 'summarize') => {
-    if (actionType === 'capture') {
-      handleSendMessage('Click the submit button');
+  const handleRetryAction = async (messageId: string, proposal: ActionProposal) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId ? { ...m, executionStatus: 'RETRY_PENDING' } : m
+      )
+    );
+
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      chrome.runtime.sendMessage(
+        {
+          type: 'RECOVER_ACTION',
+          payload: {
+            failedAction: proposal,
+            tabId: selectedTabId ?? 1,
+          },
+        },
+        (res?: { success: boolean; proposal?: ActionProposal; error?: string }) => {
+          if (res?.success && res.proposal) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === messageId
+                  ? {
+                      ...m,
+                      executionStatus: 'EXECUTING',
+                      actionProposal: res.proposal,
+                      retryCount: (m.retryCount || 0) + 1,
+                      text: `Recovered action with re-grounded target element #${res.proposal?.element_id}. Re-executing...`,
+                    }
+                  : m
+              )
+            );
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === messageId
+                  ? {
+                      ...m,
+                      executionStatus: 'FAILED',
+                      text: `Action recovery failed: ${res?.error || 'Unable to re-ground target element.'}`,
+                    }
+                  : m
+              )
+            );
+          }
+        }
+      );
     } else {
-      handleSendMessage('Summarize key points on the active page without leaking sensitive data');
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                executionStatus: 'FAILED',
+                text: 'Retry requires the VisionAgent Chrome extension to re-ground the action on the target tab.',
+              }
+            : m
+        )
+      );
     }
   };
 
+  const handleConfirmAction = async (messageId: string, proposal: ActionProposal) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId ? { ...m, executionStatus: 'EXECUTING' } : m
+      )
+    );
+
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      chrome.runtime.sendMessage(
+        {
+          type: 'CONFIRM_ACTION',
+          payload: {
+            actionId: proposal.action_id,
+            tabId: selectedTabId ?? 1,
+          },
+        },
+        (res?: ExecutionResult) => {
+          const status = res?.executionStatus || (res?.success ? 'EXECUTED_UNVERIFIED' : 'FAILED');
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    executionStatus: status,
+                    text:
+                      res?.message ||
+                      (res?.success
+                        ? `Confirmed and executed action '${proposal.action}'.`
+                        : `Action execution failed: ${res?.code || 'Unknown error'}`),
+                  }
+                : m
+            )
+          );
+        }
+      );
+    } else {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                executionStatus: 'FAILED',
+                text: 'Confirmation requires the VisionAgent Chrome extension to execute against the target tab.',
+              }
+            : m
+        )
+      );
+    }
+  };
+
+  const handleCancelAction = async (messageId: string, proposal: ActionProposal) => {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      chrome.runtime.sendMessage({
+        type: 'CANCEL_ACTION',
+        payload: {
+          actionId: proposal.action_id,
+          tabId: selectedTabId ?? 1,
+        },
+      });
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? {
+              ...m,
+              executionStatus: 'CANCELLED',
+              text: `Action '${proposal.action}' was cancelled by user.`,
+            }
+          : m
+      )
+    );
+  };
+
+  const handleRunQuickAction = (actionType: 'capture' | 'summarize') => {
+    if (status !== 'Ready') return;
+
+    if (actionType === 'summarize') {
+      handleSendMessage('Summarize key points on the active page without leaking sensitive data');
+      return;
+    }
+
+    const addCaptureMessage = (text: string, success: boolean) => {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: generateUuid(),
+          sender: 'agent',
+          text,
+          timestamp: new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          stage: 'SEE',
+          screenshotAttached: success,
+          executionStatus: success ? 'PROPOSED_NOT_EXECUTED' : 'FAILED',
+          error: success ? undefined : 'SCREENSHOT_CAPTURE_FAILED',
+        },
+      ]);
+    };
+
+    if (
+      typeof chrome === 'undefined' ||
+      !chrome.runtime?.sendMessage ||
+      typeof selectedTabId !== 'number'
+    ) {
+      addCaptureMessage(
+        'Screenshot capture requires the VisionAgent Chrome extension and a selected browser tab.',
+        false
+      );
+      return;
+    }
+
+    chrome.runtime.sendMessage(
+      { type: 'CAPTURE_SCREENSHOT', payload: { tabId: selectedTabId } },
+      (response?: { ok?: boolean; error?: string }) => {
+        if (chrome.runtime.lastError) {
+          addCaptureMessage(
+            chrome.runtime.lastError.message ||
+              'The screenshot could not be captured. Check the target tab and try again.',
+            false
+          );
+          return;
+        }
+        addCaptureMessage(
+          response?.ok
+            ? 'The current page screenshot was captured and sanitized locally.'
+            : response?.error ||
+                'The screenshot could not be captured. Check the target tab and try again.',
+          response?.ok === true
+        );
+      }
+    );
+  };
+
+  const handlePauseOrchestration = (taskId: string) => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage(
+        { type: 'PAUSE_ORCHESTRATION', payload: { taskId } },
+        (res?: { success?: boolean; session?: OrchestratorSession }) => {
+          if (res?.success && res.session) {
+            setActiveSession(res.session);
+            setStatus('Ready');
+            setCurrentStage(undefined);
+          }
+        }
+      );
+    }
+  };
+
+  const handleResumeOrchestration = (taskId: string, userConfirmed = false) => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      setStatus('Reasoning');
+      setCurrentStage('REASON');
+      chrome.runtime.sendMessage(
+        { type: 'RESUME_ORCHESTRATION', payload: { taskId, userConfirmed } },
+        (res?: { success?: boolean; session?: OrchestratorSession; error?: string }) => {
+          setStatus('Ready');
+          setCurrentStage(undefined);
+          if (res?.success && res.session) {
+            setActiveSession(res.session);
+          }
+        }
+      );
+    }
+  };
+
+  const handleCancelOrchestration = (taskId: string) => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage(
+        { type: 'CANCEL_ORCHESTRATION', payload: { taskId } },
+        (res?: { success?: boolean; session?: OrchestratorSession }) => {
+          if (res?.success && res.session) {
+            setActiveSession(res.session);
+          }
+          setStatus('Ready');
+          setCurrentStage(undefined);
+          if (selectedTabId) {
+            setTargetTabs((prev) =>
+              prev.map((t) => (t.id === selectedTabId ? { ...t, isLocked: false } : t))
+            );
+          }
+        }
+      );
+    }
+  };
+
+  const persistHistory = useCallback((next: HistoryTaskItem[]) => {
+    setHistoryItems(next);
+    try {
+      localStorage.setItem(STORAGE_KEYS.CHAT_HISTORY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.set({ [STORAGE_KEYS.CHAT_HISTORY]: next });
+    }
+  }, []);
+
+  const recordSanitizedTaskHistory = useCallback(
+    (entry: {
+      id: string;
+      goal: string;
+      summary: string;
+      status: 'Completed' | 'Failed' | 'Paused';
+      tabId: number | string;
+      durationMs?: number;
+      piiRedacted?: number;
+      elementsCount?: number;
+    }) => {
+      const targetTab = targetTabs.find((t) => t.id === entry.tabId);
+      const safeGoal = sanitizeHistoryText(entry.goal);
+      const safeSummary = sanitizeHistoryText(entry.summary);
+      const safeUrl = targetTab?.url
+        ? sanitizeHistoryUrl(targetTab.url)
+        : `tab://${entry.tabId}`;
+      const siteType: HistoryTaskItem['siteType'] = safeUrl.includes('github.com')
+        ? 'github'
+        : safeUrl.includes('youtube.com')
+          ? 'youtube'
+          : safeUrl.includes('.edu')
+            ? 'portal'
+            : safeUrl.includes('doc')
+              ? 'doc'
+              : 'globe';
+      const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const elapsedSec = entry.durationMs ? `${Math.max(1, Math.round(entry.durationMs / 1000))}s` : '1s';
+
+      const newItem: HistoryTaskItem = {
+        id: entry.id,
+        title: safeGoal.slice(0, 60) + (safeGoal.length > 60 ? '...' : ''),
+        url: safeUrl,
+        siteType,
+        status: entry.status,
+        time: nowTime,
+        dateGroup: 'Today',
+        fullTimestamp: `Today, ${nowTime}`,
+        summary: safeSummary,
+        metrics: {
+          issuesFound: entry.elementsCount ?? 0,
+          highSeverity: entry.status === 'Failed' ? 1 : 0,
+          completionTime: elapsedSec,
+          taskSuccess: entry.status === 'Completed' ? '100%' : entry.status,
+          piiRedacted: entry.piiRedacted ?? 0,
+        },
+        keyResults: [
+          {
+            id: `${entry.id}-res`,
+            title: safeSummary.slice(0, 120),
+            tags: [entry.status.toLowerCase()],
+            severity: entry.status === 'Failed' ? 'High' : 'Low',
+          },
+        ],
+        targetTab: {
+          title: targetTab?.title || `Tab #${entry.tabId}`,
+          url: safeUrl,
+        },
+        conversationSnippets: [
+          { role: 'user', text: safeGoal, time: nowTime },
+          { role: 'agent', text: safeSummary, time: nowTime },
+        ],
+      };
+
+      setHistoryItems((prev) => {
+        const filtered = prev.filter((i) => i.id !== entry.id);
+        const next = [newItem, ...filtered].slice(0, 50);
+        try {
+          localStorage.setItem(STORAGE_KEYS.CHAT_HISTORY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+          chrome.storage.local.set({ [STORAGE_KEYS.CHAT_HISTORY]: next });
+        }
+        return next;
+      });
+    },
+    [targetTabs]
+  );
+
   const handleResetChat = () => {
     setMessages([]);
+    setActiveSession(null);
     setChatTitle('New Chat');
     setStatus('Ready');
     setCurrentStage(undefined);
   };
 
+  const handleClearAllHistory = () => {
+    persistHistory([]);
+    handleResetChat();
+  };
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-obsidian-950 font-sans text-ivory-100 antialiased">
+    <div className="app-shell flex h-screen w-screen overflow-hidden bg-obsidian-950 font-sans text-ivory-100 antialiased">
       {/* 1. Left Sidebar */}
       <Sidebar
         activeNav={activeNav}
@@ -497,14 +1083,33 @@ export const App: React.FC = () => {
 
       {/* 2. Main Content Area */}
       {activeNav === 'history' ? (
-        <HistoryView />
+        <HistoryView
+          historyItems={historyItems}
+          onDeleteHistoryItem={(id) => persistHistory(historyItems.filter((item) => item.id !== id))}
+          onClearAllHistory={handleClearAllHistory}
+        />
       ) : activeNav === 'tabs' ? (
         <TabsView
           selectedTargetTabId={selectedTabId}
           onSelectTargetTab={(tabId) => setSelectedTabId(tabId)}
+          targetTabs={targetTabs}
+          lockedTabIds={
+            activeSession &&
+            activeSession.status !== 'COMPLETED' &&
+            activeSession.status !== 'FAILED' &&
+            activeSession.status !== 'CANCELLED'
+              ? [activeSession.targetTabId]
+              : []
+          }
         />
       ) : activeNav === 'settings' ? (
-        <SettingsView onClearHistory={handleResetChat} />
+        <SettingsView
+          onClearHistory={handleClearAllHistory}
+          onThemeChange={setThemeMode}
+          voiceAgentSettings={voiceAgentSettings}
+          onVoiceAgentSettingsChange={setVoiceAgentSettings}
+          backendStatus={backendStatus}
+        />
       ) : (
         <>
           <ChatCenter
@@ -514,9 +1119,21 @@ export const App: React.FC = () => {
             currentStage={currentStage}
             messages={messages}
             onSendMessage={handleSendMessage}
+            voiceExecutionEnabled={useLiveBackend}
+            voiceAgentSettings={voiceAgentSettings}
             onResetChat={handleResetChat}
+            onConfirmAction={handleConfirmAction}
+            onCancelAction={handleCancelAction}
+            onRetryAction={handleRetryAction}
+            onCapturePage={() => handleRunQuickAction('capture')}
+            activeSession={activeSession}
+            onPauseOrchestration={handlePauseOrchestration}
+            onResumeOrchestration={handleResumeOrchestration}
+            onCancelOrchestration={handleCancelOrchestration}
+            isBusy={status !== 'Ready'}
           />
           <RightPanel
+            className="app-right-panel"
             status={status}
             currentStage={currentStage}
             targetTabs={targetTabs}
@@ -526,6 +1143,8 @@ export const App: React.FC = () => {
             backendStatus={backendStatus}
             useLiveBackend={useLiveBackend}
             onToggleLiveBackend={setUseLiveBackend}
+            multiStepMode={multiStepMode}
+            onToggleMultiStepMode={setMultiStepMode}
           />
         </>
       )}

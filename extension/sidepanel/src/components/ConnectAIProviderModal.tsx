@@ -50,7 +50,7 @@ const PROVIDER_METAS: ProviderMeta[] = [
       { icon: Code, label: 'Function Calling' },
       { icon: Zap, label: 'Fast Responses' },
     ],
-    models: ['Gemini 3.1 Pro', 'Gemini 1.5 Pro', 'Gemini 1.5 Flash'],
+    models: ['gemini-3.8-flash', 'gemini-2.5-pro', 'gemini-2.5-flash'],
   },
   {
     id: 'openai',
@@ -65,7 +65,7 @@ const PROVIDER_METAS: ProviderMeta[] = [
       { icon: Code, label: 'Function Calling' },
       { icon: Zap, label: 'Fast Responses' },
     ],
-    models: ['GPT-4o', 'GPT-4o mini', 'o1-preview'],
+    models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1'],
   },
   {
     id: 'anthropic',
@@ -80,7 +80,7 @@ const PROVIDER_METAS: ProviderMeta[] = [
       { icon: Monitor, label: 'Computer Use' },
       { icon: Shield, label: 'Safety Alignment' },
     ],
-    models: ['Claude 3.5 Sonnet', 'Claude 3.5 Haiku', 'Claude 3 Opus'],
+    models: ['claude-sonnet-5-5', 'claude-haiku-4-5', 'claude-opus-4-1'],
   },
   {
     id: 'groq',
@@ -595,7 +595,7 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
           <button
             type="button"
             onClick={handleConnect}
-            className="px-6 py-2 rounded-xl bg-gradient-to-r from-[#e7d9bf] to-[#f4efe6] hover:brightness-105 text-black font-semibold text-xs shadow-md transition-all"
+            className="px-6 py-2 rounded-xl bg-[var(--accent)] text-[var(--accent-ink)] font-medium text-sm transition-colors"
           >
             Connect
           </button>

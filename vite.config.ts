@@ -31,6 +31,11 @@ export default defineConfig({
         sidepanel: resolve(__dirname, 'extension/sidepanel/index.html'),
         popup: resolve(__dirname, 'extension/popup/index.html'),
         background: resolve(__dirname, 'extension/background/service-worker.ts'),
+        content: resolve(__dirname, 'extension/content/content-script.ts'),
+        'dom-perceiver': resolve(__dirname, 'extension/content/dom-perceiver.ts'),
+        'action-executor': resolve(__dirname, 'extension/content/action-executor.ts'),
+        'action-verifier': resolve(__dirname, 'extension/content/action-verifier.ts'),
+        'screenshot-masking': resolve(__dirname, 'extension/shared/screenshot-masking.ts'),
       },
       output: {
         entryFileNames: 'assets/[name].js',

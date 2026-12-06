@@ -11,6 +11,7 @@ import {
   ChevronRight as ChevronRightSmall,
   GraduationCap,
   Globe,
+  Eye,
 } from 'lucide-react';
 import { NavigationTab, PinnedTab } from '@/shared/types';
 
@@ -69,7 +70,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
-      className={`relative flex flex-col justify-between h-full bg-[#0d0f15]/95 border-r border-white/[0.06] backdrop-blur-xl transition-all duration-300 z-20 shrink-0 ${
+      className={`app-sidebar relative flex flex-col justify-between h-full bg-[#0d0f15]/95 border-r border-white/[0.06] transition-[width,padding] duration-200 z-20 shrink-0 ${
         collapsed ? 'w-16 px-2 py-3' : 'w-60 p-3.5'
       }`}
     >
@@ -78,11 +79,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center justify-between pb-4 pt-0.5 px-1">
           <div className="flex items-center gap-2.5 overflow-hidden">
             {/* VisionAgent concentric circle logo from reference */}
-            <div className="relative w-6 h-6 rounded-full border border-white/40 flex items-center justify-center shrink-0 shadow-[0_0_8px_rgba(255,255,255,0.12)]">
-              <div className="w-2 h-2 rounded-full bg-ivory-100 shadow-[0_0_6px_rgba(244,239,230,0.9)]" />
-            </div>
+            <Eye className="w-5 h-5 text-ivory-100 shrink-0" aria-hidden="true" />
             {!collapsed && (
-              <span className="font-semibold tracking-[0.18em] text-[11px] text-ivory-200 uppercase font-sans">
+              <span className="font-medium text-sm text-ivory-100 font-sans">
                 VisionAgent
               </span>
             )}
@@ -91,7 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             onClick={() => setCollapsed(!collapsed)}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="p-1 rounded-lg hover:bg-white/5 text-ivory-muted/70 hover:text-ivory-200 transition-colors"
+            className="min-h-10 min-w-10 flex items-center justify-center rounded-lg hover:bg-white/5 text-ivory-muted/70 hover:text-ivory-200 transition-colors"
           >
             {collapsed ? (
               <ChevronRight className="w-3.5 h-3.5" />
@@ -105,15 +104,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <nav className="space-y-1" aria-label="Main Navigation">
           <button
             onClick={() => onSelectNav('chat')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-medium text-xs transition-all duration-200 ${
+            className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
               activeNav === 'chat'
-                ? 'bg-gradient-to-r from-[#e7d9bf] via-[#f3ebe0] to-[#fbf8f2] text-black shadow-[0_0_16px_rgba(240,230,210,0.22)]'
+                ? 'bg-gold/15 text-gold-light border border-gold/25'
                 : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
             }`}
           >
             <MessageSquare
               className={`w-4 h-4 shrink-0 ${
-                activeNav === 'chat' ? 'text-black fill-current' : 'text-ivory-muted'
+              activeNav === 'chat' ? 'text-gold-light' : 'text-ivory-muted'
               }`}
             />
             {!collapsed && <span className="font-semibold">Chat</span>}
@@ -121,15 +120,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             onClick={() => onSelectNav('history')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-medium text-xs transition-all duration-200 ${
+            className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
               activeNav === 'history'
-                ? 'bg-gradient-to-r from-[#e7d9bf] via-[#f3ebe0] to-[#fbf8f2] text-black shadow-[0_0_16px_rgba(240,230,210,0.22)]'
+                ? 'bg-gold/15 text-gold-light border border-gold/25'
                 : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
             }`}
           >
             <Clock
               className={`w-4 h-4 shrink-0 ${
-                activeNav === 'history' ? 'text-black fill-current' : 'text-ivory-muted'
+              activeNav === 'history' ? 'text-gold-light' : 'text-ivory-muted'
               }`}
             />
             {!collapsed && <span className={activeNav === 'history' ? 'font-semibold' : ''}>History</span>}
@@ -137,15 +136,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             onClick={() => onSelectNav('tabs')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-medium text-xs transition-all duration-200 ${
+            className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
               activeNav === 'tabs'
-                ? 'bg-gradient-to-r from-[#e7d9bf] via-[#f3ebe0] to-[#fbf8f2] text-black shadow-[0_0_16px_rgba(240,230,210,0.22)]'
+                ? 'bg-gold/15 text-gold-light border border-gold/25'
                 : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
             }`}
           >
             <LayoutGrid
               className={`w-4 h-4 shrink-0 ${
-                activeNav === 'tabs' ? 'text-black fill-current' : 'text-ivory-muted'
+              activeNav === 'tabs' ? 'text-gold-light' : 'text-ivory-muted'
               }`}
             />
             {!collapsed && <span className={activeNav === 'tabs' ? 'font-semibold' : ''}>Tabs</span>}
@@ -153,15 +152,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             onClick={() => onSelectNav('settings')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-medium text-xs transition-all duration-200 ${
+            className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
               activeNav === 'settings'
-                ? 'bg-gradient-to-r from-[#e7d9bf] via-[#f3ebe0] to-[#fbf8f2] text-black shadow-[0_0_16px_rgba(240,230,210,0.22)]'
+                ? 'bg-gold/15 text-gold-light border border-gold/25'
                 : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
             }`}
           >
             <Settings
               className={`w-4 h-4 shrink-0 ${
-                activeNav === 'settings' ? 'text-black fill-current' : 'text-ivory-muted'
+              activeNav === 'settings' ? 'text-gold-light' : 'text-ivory-muted'
               }`}
             />
             {!collapsed && <span className={activeNav === 'settings' ? 'font-semibold' : ''}>Settings</span>}
@@ -171,7 +170,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Connected Sites Section */}
         {!collapsed && (
           <div className="mt-4 pt-1">
-            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ivory-muted/60 px-1 mb-1.5">
+            <div className="flex items-center justify-between text-xs font-medium text-ivory-muted px-1 mb-2">
               <span>Connected</span>
               <button
                 onClick={onAddPinnedTab}
@@ -187,7 +186,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={tab.id}
                   onClick={() => onSelectPinnedTab(tab.id)}
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-left transition-all group ${
+                  className={`w-full min-h-11 flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition-colors group ${
                     tab.isActive
                       ? 'bg-white/[0.06] border border-white/10'
                       : 'hover:bg-white/[0.03]'
@@ -221,11 +220,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Bottom: Privacy Protected Card */}
       {!collapsed ? (
-        <div
+        <button
+          type="button"
           onClick={onOpenPrivacyModal}
-          role="button"
-          tabIndex={0}
-          className="mt-3 p-2.5 rounded-2xl bg-[#121620]/90 border border-white/[0.07] hover:border-white/15 cursor-pointer transition-all flex items-center justify-between group shadow-card-glow shrink-0"
+          className="mt-3 min-h-11 w-full p-2.5 rounded-xl bg-[#121620]/90 border border-white/[0.07] hover:border-white/15 cursor-pointer transition-colors flex items-center justify-between group shrink-0 text-left"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-6 h-6 rounded-lg bg-gold/10 border border-gold/25 flex items-center justify-center shrink-0 text-gold-light">
@@ -241,15 +239,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
           <ChevronRightSmall className="w-3.5 h-3.5 text-ivory-muted/60 group-hover:text-ivory-200 shrink-0 ml-1" />
-        </div>
+        </button>
       ) : (
-        <div
+        <button
+          type="button"
           onClick={onOpenPrivacyModal}
           title="Privacy Protected: Your data stays on this device"
-          className="w-9 h-9 mx-auto rounded-xl bg-gold/10 border border-gold/25 flex items-center justify-center text-ivory-200 cursor-pointer hover:bg-gold/20 transition-colors shrink-0"
+          aria-label="Privacy protected: your data stays on this device"
+          className="w-10 h-10 mx-auto rounded-xl bg-gold/10 border border-gold/25 flex items-center justify-center text-ivory-200 cursor-pointer hover:bg-gold/20 transition-colors shrink-0"
         >
           <ShieldCheck className="w-4 h-4" />
-        </div>
+        </button>
       )}
     </aside>
   );

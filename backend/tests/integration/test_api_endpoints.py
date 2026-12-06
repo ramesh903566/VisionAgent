@@ -26,6 +26,11 @@ class TestApiEndpoints:
         assert "input" in data["supported_element_types"]
         assert data["active_provider"] == "rule"
         assert data["max_elements"] > 0
+        assert data["configured_models"]["gemini"] == "gemini-3.8-flash"
+        assert data["configured_models"]["openai"] == "gpt-4o"
+        assert data["configured_models"]["anthropic"] == "claude-sonnet-5-5"
+        assert data["configured_models"]["ollama"] == "llama3.2-vision"
+        assert data["configured_providers"]["rule"] is True
 
     def test_reasoning_endpoint_valid_request(self, client: TestClient):
         payload = {

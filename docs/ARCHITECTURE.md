@@ -112,4 +112,28 @@ Home Popup
 ```
 
 ## 7. Multi-tab Architecture
-Each task maintains an isolated task context and target tab ID. A tab ownership manager prevents conflicting control and provides lock/unlock lifecycle.
+Each task maintains an isolated task context, monotonic perception generation counter, and target tab ID (`TabManager`).
+- Exclusive leases prevent two tasks from controlling the same tab concurrently.
+- Before local action execution, `TabManager.validateActiveTabIdentity` and `TabManager.validateEvidenceCorrelation` verify that the target tab is open, non-restricted, active, and matches the snapshot generation.
+- Deliberate tab switching (`SWITCH_TASK_TAB` / `switchTargetTab`) safely transfers leases and invalidates stale snapshots.
+- Closing or navigating a tab safely cancels or pauses active orchestration and clears stale consequential confirmations.
+
+## 8. Autonomous Multi-Step Orchestration (Milestone 7)
+The agent executes a bounded closed loop via `AgentOrchestrator` and `TaskPlanner`:
+```text
+PLAN → PERCEIVE → REASON → VALIDATE → EXECUTE → VERIFY → REPLAN
+```
+- **Task Planner (`TaskPlanner`)**: Decomposes goals into dependency-tracked subgoals (`pending`, `in_progress`, `completed`, `failed`, `blocked`, `skipped`), enforces topological DAG ordering (cycle rejection), keeps completed subgoals immutable, and creates bounded recovery subgoals upon failure.
+- **Zero-Trust Action Validation**: Every AI proposal passes through `ActionProposalValidator` (and Python `ActionValidator`) before execution; coordinate clicks never bypass DOM grounding.
+- **Execution Limits & Loop Guards**: Enforces `maxIterations` (15), `maxActions` (25), `maxRecoveryAttempts` (2), `maxConsecutiveFailures` (3), `maxDurationMs` (300000), and repeated no-op detection (`maxNoopThreshold`: 3).
+- **Consequential Action Gate & Recovery Semantics**: Pauses with `AWAITING_CONFIRMATION` on consequential actions (`delete`, `pay`, `purchase`, `transfer`, etc.) and prohibits automated retries on failed consequential actions.
+- **State Persistence & Sender Authorization**: Persists orchestration state in `chrome.storage.local` (`visionagent_orchestration_<taskId>`) for recovery across service worker restarts (restoring in-flight tasks cleanly as `PAUSED` and discarding stale confirmation snapshots). Internal extension senders are verified via `isPrivilegedExtensionSender`, blocking content scripts from invoking privileged actions.
+
+## 9. Dual-LLM Privacy & Reasoning Architecture
+VisionAgent cleanly separates local security inspection from optional remote reasoning:
+- **Model A (Mandatory Local Privacy Layer — Ollama)**: `LocalPrivacyEngine` (`backend/src/visionagent_api/privacy/local_privacy_engine.py`) combines Ollama structured JSON inspection with deterministic detection (`DeterministicDetector`) and context sanitization (`ContextSanitizer`) to redact PII, secrets, hidden form tokens, bank/OTP fields, and detect untrusted prompt injections before any remote processing.
+- **Model B (Optional User-Selected Cloud Reasoning — Gemini, OpenAI, Anthropic)**: Only invoked in Mode B when Model A passes AND independent user consents (`allow_cloud_text_context`, `allow_remote_screenshots`) explicitly permit transmission. Final `OutboundPrivacyGuard` verification runs directly inside every cloud adapter prior to HTTP egress.
+- **Three Supported Operating Modes (`DualModelOrchestrator`)**:
+  - **Mode A (`local_only`)**: Ollama performs both mandatory local privacy inspection and task reasoning completely offline.
+  - **Mode B (`cloud_assisted`)**: Ollama inspects and sanitizes locally, then verified sanitized context goes to the user-selected cloud model.
+  - **Mode C (`local_fallback`)**: If the selected cloud provider is unreachable, rate-limited, or times out (and `local_fallback_enabled=True`), execution transparently falls back ONLY to local Ollama (`fallback_used=True`, `reasoning_mode="local_fallback"`)—never silently switching between cloud providers and never bypassing Model A privacy checks.

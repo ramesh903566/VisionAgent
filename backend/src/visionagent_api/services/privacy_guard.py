@@ -88,6 +88,41 @@ class PrivacyGuard:
             if elem.value:
                 self._check_element_value(elem.label, elem.value, location=f"{elem_loc}.value")
 
+        # 5. Inspect OCR Regions
+        if request.ocr_regions:
+            for idx, ocr in enumerate(request.ocr_regions):
+                self._check_text(ocr.text, location=f"ocr_region_{idx}")
+
+        # 6. Inspect Verification Feedback (if present)
+        if request.verification_feedback:
+            self._check_text(request.verification_feedback, location="verification_feedback")
+
+        # 7. Validate Screenshot Context Association
+        if request.screenshot:
+            if request.screenshot.tab_id and str(request.screenshot.tab_id) != str(
+                request.target_tab_id
+            ):
+                raise PrivacyViolationError(
+                    message="Screenshot tab_id does not match request target_tab_id. Potential cross-tab visual leak.",
+                    details={
+                        "screenshot_tab": request.screenshot.tab_id,
+                        "target_tab": request.target_tab_id,
+                    },
+                )
+            if (
+                request.generation is not None
+                and request.screenshot.generation is not None
+                and request.screenshot.generation != request.generation
+            ):
+                raise PrivacyViolationError(
+                    message=f"Screenshot generation ({request.screenshot.generation}) does not match request perception generation ({request.generation}). Stale visual evidence rejected.",
+                    details={
+                        "screenshot_generation": request.screenshot.generation,
+                        "request_generation": request.generation,
+                    },
+                )
+            request.context.image_included = True
+
     def _check_text(self, text: str, location: str) -> None:
         """Check generic text string for disallowed sensitive patterns."""
         if not text:

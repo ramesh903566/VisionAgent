@@ -8,7 +8,6 @@ import {
   ChevronDown,
   Camera,
   FileText,
-  Plus,
   Lock,
   Server,
 } from 'lucide-react';
@@ -20,6 +19,7 @@ import {
 } from '@/shared/types';
 
 interface RightPanelProps {
+  className?: string;
   status: AgentStatus;
   currentStage?: AgentPipelineStage;
   targetTabs: TargetTab[];
@@ -29,9 +29,12 @@ interface RightPanelProps {
   backendStatus?: BackendStatus;
   useLiveBackend?: boolean;
   onToggleLiveBackend?: (live: boolean) => void;
+  multiStepMode?: boolean;
+  onToggleMultiStepMode?: (multiStep: boolean) => void;
 }
 
 export const RightPanel: React.FC<RightPanelProps> = ({
+  className = '',
   status,
   currentStage,
   targetTabs,
@@ -41,6 +44,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   backendStatus,
   useLiveBackend = true,
   onToggleLiveBackend,
+  multiStepMode = true,
+  onToggleMultiStepMode,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
 
@@ -80,35 +85,24 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   ];
 
   return (
-    <aside className="w-72 h-full bg-[#0d0f15]/95 border-l border-white/[0.06] backdrop-blur-xl p-3.5 flex flex-col justify-between overflow-y-auto z-10 shrink-0">
+    <aside className={`w-72 h-full bg-[#0d0f15]/95 border-l border-white/[0.06] p-4 flex flex-col justify-between overflow-y-auto z-10 shrink-0 ${className}`}>
       <div className="space-y-4">
         {/* Agent Status */}
         <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-ivory-muted/70 mb-1.5">
+          <div className="text-[11px] font-semibold text-ivory-muted/70 mb-1.5">
             Agent Status
           </div>
 
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10b981] opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-[#10b981] shadow-[0_0_8px_#10b981]" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-[#10b981]" />
               </span>
               <span className="text-xs font-medium text-ivory-100">
                 {status}
               </span>
             </div>
 
-            {/* Sparkline mini waveform from reference */}
-            <div className="w-14 h-4 flex items-center">
-              <svg className="w-full h-full stroke-ivory-300/60 fill-none" viewBox="0 0 60 20">
-                <path
-                  d="M 2 12 Q 10 2 18 14 T 34 8 T 46 16 T 58 4"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </div>
           </div>
 
           <p className="text-[10px] text-ivory-muted/70 mt-1 leading-relaxed">
@@ -157,19 +151,39 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 {useLiveBackend ? '● Live Backend' : '○ Mock Mode'}
               </button>
             </div>
+
+            {useLiveBackend && (
+              <div className="flex items-center justify-between text-[10px] text-ivory-muted/70 pt-1 border-t border-white/[0.06]">
+                <span>Orchestrator</span>
+                <button
+                  onClick={() =>
+                    onToggleMultiStepMode && onToggleMultiStepMode(!multiStepMode)
+                  }
+                  title="Toggle between autonomous multi-step planning loop and single-step mode"
+                  className={`text-[9px] px-2 py-0.5 rounded font-medium transition-colors ${
+                    multiStepMode
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-white/5 text-ivory-muted border border-white/10'
+                  }`}
+                >
+                  {multiStepMode ? '● Multi-Step Plan' : '○ Single-Step'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Target Tab Selector */}
         <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-ivory-muted/70 mb-1.5">
+          <div className="text-[11px] font-semibold text-ivory-muted/70 mb-1.5">
             Target Tab
           </div>
 
           <div className="relative">
             <button
               onClick={() => setDropdownOpen(!dropdownOpen)}
-              className="w-full p-2.5 rounded-xl bg-[#121620] border border-white/[0.08] hover:border-white/15 transition-all text-left flex items-center justify-between group shadow-card-glow"
+              aria-label="Choose target browser tab"
+              className="w-full min-h-11 p-2.5 rounded-xl bg-[#121620] border border-white/[0.08] hover:border-white/15 transition-colors text-left flex items-center justify-between group"
             >
               <div className="flex items-center gap-2 min-w-0">
                 {/* Chrome Logo Icon from reference */}
@@ -248,7 +262,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
         {/* Capabilities (Core Loop) */}
         <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-ivory-muted/70 mb-2">
+          <div className="text-[11px] font-semibold text-ivory-muted/70 mb-2">
             Capabilities
           </div>
 
@@ -262,7 +276,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   key={cap.id}
                   className={`flex items-start gap-2.5 p-1.5 rounded-xl transition-all ${
                     isCurrent
-                      ? 'bg-gold/10 border border-gold/30 shadow-[0_0_10px_rgba(212,175,55,0.15)]'
+                      ? 'bg-gold/10 border border-gold/30'
                       : 'hover:bg-white/[0.02]'
                   }`}
                 >
@@ -296,14 +310,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
         {/* Quick Actions */}
         <div>
-          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ivory-muted/70 mb-1.5">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-ivory-muted/70 mb-1.5">
             <span>Quick Actions</span>
-            <button
-              title="Add action"
-              className="hover:text-ivory-200 p-0.5 rounded transition-colors"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
           </div>
 
           <div className="space-y-1.5">

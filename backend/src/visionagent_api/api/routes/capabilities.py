@@ -15,6 +15,20 @@ async def get_capabilities(settings: Settings = Depends(get_settings)) -> Capabi
     """Return backend capabilities, supported actions, element constraints, and privacy boundaries."""
     return CapabilitiesResponse(
         active_provider=settings.provider,
+        configured_models={
+            "rule": "deterministic-rule-v1",
+            "gemini": settings.gemini_model,
+            "openai": settings.openai_model,
+            "anthropic": settings.anthropic_model,
+            "ollama": settings.ollama_model,
+        },
+        configured_providers={
+            "rule": True,
+            "gemini": bool(settings.gemini_api_key and settings.gemini_api_key.strip()),
+            "openai": bool(settings.openai_api_key and settings.openai_api_key.strip()),
+            "anthropic": bool(settings.anthropic_api_key and settings.anthropic_api_key.strip()),
+            "ollama": bool(settings.ollama_base_url and settings.ollama_base_url.strip()),
+        },
         max_elements=settings.max_elements,
         max_task_length=settings.max_task_length,
     )

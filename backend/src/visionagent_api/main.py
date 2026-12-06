@@ -11,6 +11,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from visionagent_api.api.routes.capabilities import router as capabilities_router
 from visionagent_api.api.routes.health import router as health_router
+from visionagent_api.api.routes.models import router as models_router
 from visionagent_api.api.routes.reasoning import router as reasoning_router
 from visionagent_api.core.config import get_settings
 from visionagent_api.core.logging import get_logger, setup_logging
@@ -143,6 +144,7 @@ def create_app() -> FastAPI:
     # 4. Include Route Handlers
     app.include_router(health_router)
     app.include_router(capabilities_router)
+    app.include_router(models_router)
     app.include_router(reasoning_router)
 
     return app

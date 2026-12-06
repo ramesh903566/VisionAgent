@@ -1,7 +1,7 @@
 """VisionAgent Core Schemas (re-exported for repository compatibility)."""
 
 from visionagent_api.schemas.actions import ActionKind, ActionProposal, ScrollDirection
-from visionagent_api.schemas.context import SanitizedContext, SanitizedElement, VALID_ELEMENT_TYPES
+from visionagent_api.schemas.context import VALID_ELEMENT_TYPES, SanitizedContext, SanitizedElement
 from visionagent_api.schemas.reasoning import (
     CapabilitiesResponse,
     HealthResponse,
@@ -10,6 +10,7 @@ from visionagent_api.schemas.reasoning import (
 )
 
 __all__ = [
+    "VALID_ELEMENT_TYPES",
     "ActionKind",
     "ActionProposal",
     "CapabilitiesResponse",
@@ -19,5 +20,4 @@ __all__ = [
     "SanitizedContext",
     "SanitizedElement",
     "ScrollDirection",
-    "VALID_ELEMENT_TYPES",
 ]

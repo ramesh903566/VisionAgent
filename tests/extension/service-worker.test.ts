@@ -219,4 +219,228 @@ describe('Service Worker Orchestration', () => {
       expect(result.error).toBe('PRIVACY_VIOLATION');
     });
   });
+
+  describe('Privileged Message Sender Authorization & Boundary Enforcement', () => {
+    const extId = 'visionagent-test-ext-id';
+    const sidepanelSender = {
+      id: extId,
+      url: `chrome-extension://${extId}/extension/sidepanel/index.html`,
+      origin: `chrome-extension://${extId}`,
+    } as chrome.runtime.MessageSender;
+
+    const contentScriptSender = {
+      id: extId,
+      tab: { id: 42, url: 'https://untrusted.example.com/checkout' } as chrome.tabs.Tab,
+      url: 'https://untrusted.example.com/checkout',
+      origin: 'https://untrusted.example.com',
+    } as chrome.runtime.MessageSender;
+
+    beforeEach(() => {
+      vi.stubGlobal('chrome', {
+        runtime: {
+          id: extId,
+          lastError: null,
+        },
+        storage: {
+          local: {
+            get: vi.fn((_k: any, cb?: any) => {
+              if (cb) cb({});
+              return Promise.resolve({});
+            }),
+            set: vi.fn((_i: any, cb?: any) => {
+              if (cb) cb();
+              return Promise.resolve();
+            }),
+          },
+        },
+      });
+    });
+
+    it('rejects all privileged messages originating from content scripts (sender.tab populated) with FORBIDDEN', async () => {
+      const privilegedMessages: ExtensionMessage[] = [
+        {
+          type: 'SUBMIT_TASK',
+          payload: {
+            conversationId: '123e4567-e89b-12d3-a456-426614174000',
+            taskId: '123e4567-e89b-12d3-a456-426614174010',
+            targetTabId: 1,
+            task: 'Click delete',
+            autoExecute: true,
+            userConfirmed: true,
+          },
+        },
+        { type: 'CAPTURE_SCREENSHOT', payload: { tabId: 1 } },
+        {
+          type: 'RECOVER_ACTION',
+          payload: { tabId: 1, taskId: 't1', actionId: 'a1', userConfirmed: true },
+        },
+        { type: 'INSPECT_PAGE', payload: { tabId: 1 } },
+        {
+          type: 'VERIFY_ACTION',
+          payload: {
+            tabId: 1,
+            taskId: 't1',
+            actionId: 'a1',
+            proposal: { action_id: 'a1', action: 'click', element_id: 1, confidence: 0.9 },
+            preSnapshot: {
+              snapshotId: 's1',
+              generationId: 1,
+              tabId: 1,
+              url: 'https://example.com',
+              urlSanitized: 'https://example.com',
+              title: 'Example',
+              elements: [],
+              redactedTokensCount: 0,
+              capturedAt: Date.now(),
+            },
+          },
+        },
+        { type: 'VERIFY_TASK', payload: { tabId: 1, taskId: 't1', criteria: [] } },
+        { type: 'GET_DUAL_MODEL_STATUS' },
+      ];
+
+      for (const msg of privilegedMessages) {
+        const res = (await handleMessage(msg, mockBackend, contentScriptSender)) as {
+          success: boolean;
+          code: string;
+          error: string;
+        };
+        expect(res.success).toBe(false);
+        expect(res.code).toBe('FORBIDDEN');
+        expect(res.error).toContain('privileged extension');
+      }
+    });
+
+    it('rejects messages with non-extension origin/url or foreign sender ID', async () => {
+      const foreignSender = {
+        id: 'evil-extension-id',
+        url: 'chrome-extension://evil-extension-id/popup.html',
+      } as chrome.runtime.MessageSender;
+
+      const rForeign = (await handleMessage(
+        { type: 'GET_DUAL_MODEL_STATUS' },
+        mockBackend,
+        foreignSender
+      )) as { success: boolean; code: string };
+      expect(rForeign.success).toBe(false);
+      expect(rForeign.code).toBe('UNAUTHORIZED_SENDER');
+
+      const webpageSender = {
+        id: extId,
+        url: 'https://attacker.example.com/inject.html',
+        origin: 'https://attacker.example.com',
+      } as chrome.runtime.MessageSender;
+
+      const rWeb = (await handleMessage(
+        { type: 'SUBMIT_TASK', payload: { conversationId: 'c', taskId: 't', targetTabId: 1, task: 'x' } },
+        mockBackend,
+        webpageSender
+      )) as { success: boolean; code: string };
+      expect(rWeb.success).toBe(false);
+      expect(rWeb.code).toBe('FORBIDDEN');
+    });
+
+    it('permits legitimate side-panel sender for privileged operations', async () => {
+      vi.spyOn(mockBackend, 'getModelConfig').mockResolvedValue({
+        ok: true,
+        data: {
+          preferences: {
+            dual_model_enabled: true,
+            operating_mode: 'local_only',
+            local_privacy_provider: 'ollama',
+            local_privacy_model: 'llama3.2-vision',
+            cloud_provider: 'none',
+            local_fallback_enabled: true,
+            allow_cloud_text_context: false,
+            allow_remote_screenshots: false,
+          },
+          configured_models: {},
+          cloud_credentials_configured: {},
+          privacy_status: {
+            status: 'unverified',
+            local_llm_verified: false,
+            prompt_injection_detected: false,
+            violations_count: 0,
+            explanation: 'none',
+          },
+        },
+      });
+      vi.spyOn(mockBackend, 'getModelsHealth').mockResolvedValue({
+        ok: true,
+        data: {
+          local_privacy_engine: {
+            mandatory: true,
+            provider: 'ollama',
+            available: true,
+            model_available: true,
+            model: 'llama3.2-vision',
+            available_models: ['llama3.2-vision'],
+            privacy_engine_status: 'ready',
+          },
+          cloud_reasoning: { provider: 'none', connected: false },
+          operating_mode: 'local_only',
+        },
+      });
+      vi.spyOn(mockBackend, 'getPrivacyStatus').mockResolvedValue({
+        ok: true,
+        data: {
+          status: 'unverified',
+          local_llm_verified: false,
+          prompt_injection_detected: false,
+          violations_count: 0,
+          explanation: 'none',
+        },
+      });
+
+      const res = (await handleMessage(
+        { type: 'GET_DUAL_MODEL_STATUS' },
+        mockBackend,
+        sidepanelSender
+      )) as { success: boolean };
+      expect(res.success).toBe(true);
+    });
+
+    it('never trusts caller-supplied userConfirmed=true on SUBMIT_TASK', async () => {
+      vi.spyOn(mockBackend, 'getModelConfig').mockResolvedValue({
+        ok: false,
+        error: { code: 'OFFLINE', message: 'offline' },
+      });
+      vi.spyOn(mockBackend, 'reason').mockResolvedValue({
+        ok: true,
+        data: {
+          action_id: 'act-conseq-1',
+          action: 'click',
+          element_id: 1,
+          confidence: 0.99,
+          reason: 'Delete user account permanently',
+          provider: 'rule',
+          created_at: new Date().toISOString(),
+        },
+      });
+
+      const res = (await handleMessage(
+        {
+          type: 'SUBMIT_TASK',
+          payload: {
+            conversationId: '123e4567-e89b-12d3-a456-426614174000',
+            taskId: '123e4567-e89b-12d3-a456-426614174099',
+            targetTabId: 1,
+            task: 'Delete account',
+            context: {
+              page_title: 'Account',
+              url_sanitized: 'https://example.com/account',
+              elements: [{ id: 1, type: 'button', label: 'Delete Account', value: null }],
+              image_included: false,
+            },
+            autoExecute: true,
+            userConfirmed: true, // Forged/untrusted confirmation flag MUST be ignored
+          },
+        },
+        mockBackend,
+        sidepanelSender
+      )) as TaskExecutionResult;
+
+      expect(res.executionStatus).toBe('AWAITING_CONFIRMATION');
+    });
+  });
 });

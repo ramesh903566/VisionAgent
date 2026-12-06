@@ -36,6 +36,10 @@ class SanitizedElement(BaseModel):
         description="Redacted placeholder or non-sensitive current value",
         max_length=256,
     )
+    bounds: list[int] | None = Field(
+        default=None,
+        description="Viewport bounding box [x, y, width, height] in CSS pixels",
+    )
 
     @field_validator("type")
     @classmethod

@@ -20,19 +20,19 @@ export const App: React.FC = () => {
         <div className="flex items-center justify-between pb-4 border-b border-white/10">
           <div className="flex items-center gap-2">
             <div className="w-6 h-6 rounded-full border border-white/30 flex items-center justify-center">
-              <div className="w-2 h-2 rounded-full bg-white shadow-[0_0_6px_#fff]" />
+              <div className="w-2 h-2 rounded-full bg-white" />
             </div>
-            <span className="font-semibold text-xs tracking-widest uppercase">VisionAgent</span>
+            <span className="font-semibold text-sm">VisionAgent</span>
           </div>
-          <span className="text-[10px] text-emerald-400 flex items-center gap-1 font-mono">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" /> READY
+          <span className="text-[11px] text-emerald-400 flex items-center gap-2 font-medium">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" /> Ready
           </span>
         </div>
 
         <div className="mt-5 space-y-2.5">
           <button
             onClick={openSidePanel}
-            className="w-full p-3 rounded-2xl bg-gradient-to-r from-[#f0e6d2] to-[#faefe0] text-black font-semibold text-xs flex items-center justify-between hover:opacity-95 transition-all shadow-md"
+            className="w-full p-3 rounded-2xl bg-[var(--accent)] text-[var(--accent-ink)] font-medium text-sm flex items-center justify-between hover:opacity-95 transition-opacity"
           >
             <div className="flex items-center gap-2">
               <MessageSquare className="w-4 h-4" />

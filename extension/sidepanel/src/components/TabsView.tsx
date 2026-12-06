@@ -16,16 +16,37 @@ import {
   ChevronDown,
   Layers,
 } from 'lucide-react';
-import { BrowserTabItem, TabStatusFilter } from '@/shared/types';
+import { BrowserTabItem, TabStatusFilter, TargetTab } from '@/shared/types';
 
 interface TabsViewProps {
   selectedTargetTabId: number | string | null;
   onSelectTargetTab: (tabId: number | string) => void;
+  targetTabs?: TargetTab[];
+  lockedTabIds?: Array<number | string>;
+}
+
+function inferSiteType(url: string): BrowserTabItem['siteType'] {
+  if (url.includes('github.com')) return 'github';
+  if (url.includes('youtube.com')) return 'youtube';
+  if (url.includes('.edu')) return 'portal';
+  if (url.includes('doc')) return 'doc';
+  return 'globe';
+}
+
+function inferDomain(url: string): string {
+  try {
+    if (url) return new URL(url).hostname || 'browser';
+  } catch {
+    // ignore malformed URL
+  }
+  return 'browser';
 }
 
 export const TabsView: React.FC<TabsViewProps> = ({
   selectedTargetTabId,
   onSelectTargetTab,
+  targetTabs = [],
+  lockedTabIds = [],
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<TabStatusFilter>('all');
@@ -35,163 +56,89 @@ export const TabsView: React.FC<TabsViewProps> = ({
   const [selectedTabIds, setSelectedTabIds] = useState<Set<number | string>>(new Set());
   const [activeMenuTabId, setActiveMenuTabId] = useState<number | string | null>(null);
 
-  // Tabs initial dataset matching reference architecture
-  const [tabs, setTabs] = useState<BrowserTabItem[]>([
-    {
-      id: 1,
-      title: 'GitHub — Issues & Pull Requests',
-      url: 'https://github.com/microsoft/vscode/issues',
-      domain: 'github.com',
-      siteType: 'github',
-      status: 'active',
-      isAgentTarget: selectedTargetTabId === 1,
+  const [tabs, setTabs] = useState<BrowserTabItem[]>(() =>
+    targetTabs.map((t) => ({
+      id: t.id,
+      title: t.title,
+      url: t.url,
+      domain: inferDomain(t.url),
+      siteType: inferSiteType(t.url),
+      status: t.isLocked || lockedTabIds.includes(t.id) ? 'locked' : t.id === selectedTargetTabId ? 'active' : 'inactive',
+      isAgentTarget: t.id === selectedTargetTabId,
       windowId: 1,
       windowName: 'Current Window',
-      elementCount: 28,
+      elementCount: 0,
       piiShielded: true,
-      lastUpdated: 'Just now',
-    },
-    {
-      id: 2,
-      title: 'National Scholarship Portal — Application Form',
-      url: 'https://scholarships.gov.in/apply',
-      domain: 'scholarships.gov.in',
-      siteType: 'doc',
-      status: 'locked',
-      isAgentTarget: selectedTargetTabId === 2,
-      windowId: 1,
-      windowName: 'Current Window',
-      elementCount: 42,
-      piiShielded: true,
-      lastUpdated: '2m ago',
-    },
-    {
-      id: 3,
-      title: 'Flipkart — Electronics & Laptop Deals',
-      url: 'https://flipkart.com/laptops',
-      domain: 'flipkart.com',
-      siteType: 'globe',
-      status: 'completed',
-      isAgentTarget: selectedTargetTabId === 3,
-      windowId: 1,
-      windowName: 'Current Window',
-      elementCount: 36,
-      piiShielded: false,
-      lastUpdated: '15m ago',
-    },
-    {
-      id: 4,
-      title: 'YouTube — Deep Learning Architecture Explained',
-      url: 'https://youtube.com/watch?v=model-arch',
-      domain: 'youtube.com',
-      siteType: 'youtube',
-      status: 'completed',
-      isAgentTarget: selectedTargetTabId === 4,
-      windowId: 1,
-      windowName: 'Current Window',
-      elementCount: 19,
-      piiShielded: false,
-      lastUpdated: '45m ago',
-    },
-    {
-      id: 5,
-      title: 'University Portal — Student Dashboard',
-      url: 'https://university.edu/student/portal',
-      domain: 'university.edu',
-      siteType: 'portal',
-      status: 'inactive',
-      isAgentTarget: selectedTargetTabId === 5,
-      windowId: 1,
-      windowName: 'Current Window',
-      elementCount: 14,
-      piiShielded: true,
-      lastUpdated: '1h ago',
-    },
-    {
-      id: 6,
-      title: 'Python 3.12 Documentation — AsyncIO Tasks',
-      url: 'https://docs.python.org/3/library/asyncio.html',
-      domain: 'docs.python.org',
-      siteType: 'doc',
-      status: 'inactive',
-      isAgentTarget: selectedTargetTabId === 6,
-      windowId: 1,
-      windowName: 'Current Window',
-      elementCount: 22,
-      piiShielded: false,
-      lastUpdated: '2h ago',
-    },
-    // Window 2 Tabs
-    {
-      id: 7,
-      title: 'arXiv — Multi-Modal Vision Agents Survey',
-      url: 'https://arxiv.org/abs/2409.0001',
-      domain: 'arxiv.org',
-      siteType: 'globe',
-      status: 'inactive',
-      isAgentTarget: selectedTargetTabId === 7,
-      windowId: 2,
-      windowName: 'Window 2',
-      elementCount: 12,
-      piiShielded: false,
-      lastUpdated: '3h ago',
-    },
-    {
-      id: 8,
-      title: 'Stack Overflow — Chromium Extension Sidepanel API',
-      url: 'https://stackoverflow.com/questions/chrome-sidepanel',
-      domain: 'stackoverflow.com',
-      siteType: 'globe',
-      status: 'completed',
-      isAgentTarget: selectedTargetTabId === 8,
-      windowId: 2,
-      windowName: 'Window 2',
-      elementCount: 31,
-      piiShielded: false,
-      lastUpdated: '4h ago',
-    },
-  ]);
+      lastUpdated: t.id === selectedTargetTabId ? 'Selected target' : 'Ready',
+    }))
+  );
 
-  // Read real Chrome tabs if running inside Chromium extension
+  // Sync live Chrome tabs and extension tab-lock / snapshot state
   React.useEffect(() => {
-    if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
+    const syncChromeTabs = () => {
+      if (typeof chrome === 'undefined' || !chrome.tabs?.query) {
+        setTabs(
+          targetTabs.map((t) => ({
+            id: t.id,
+            title: t.title,
+            url: t.url,
+            domain: inferDomain(t.url),
+            siteType: inferSiteType(t.url),
+            status: t.isLocked || lockedTabIds.includes(t.id) ? 'locked' : t.id === selectedTargetTabId ? 'active' : 'inactive',
+            isAgentTarget: t.id === selectedTargetTabId,
+            windowId: 1,
+            windowName: 'Current Window',
+            elementCount: 0,
+            piiShielded: true,
+            lastUpdated: t.id === selectedTargetTabId ? 'Selected target' : 'Ready',
+          }))
+        );
+        return;
+      }
+
       chrome.tabs.query({}, (chromeTabs) => {
-        if (chromeTabs && chromeTabs.length > 0) {
-          const loaded: BrowserTabItem[] = chromeTabs.map((ct) => {
-            let siteType: BrowserTabItem['siteType'] = 'globe';
+        if (!chromeTabs) return;
+        const firstWinId = chromeTabs[0]?.windowId ?? 1;
+        const loaded: BrowserTabItem[] = chromeTabs
+          .filter((ct): ct is chrome.tabs.Tab & { id: number } => typeof ct.id === 'number')
+          .map((ct) => {
             const url = ct.url || '';
-            if (url.includes('github.com')) siteType = 'github';
-            else if (url.includes('youtube.com')) siteType = 'youtube';
-            else if (url.includes('.edu')) siteType = 'portal';
-            else if (url.includes('doc')) siteType = 'doc';
-
-            let domain = 'localhost';
-            try {
-              if (url) domain = new URL(url).hostname;
-            } catch {
-              domain = 'browser';
-            }
-
+            const isLocked = lockedTabIds.includes(ct.id) || targetTabs.some((t) => t.id === ct.id && t.isLocked);
+            const winId = ct.windowId ?? firstWinId;
             return {
-              id: ct.id || Math.random(),
+              id: ct.id,
               title: ct.title || 'Untitled Tab',
-              url: ct.url || '',
-              domain,
-              siteType,
-              status: ct.active ? 'active' : 'inactive',
+              url,
+              domain: inferDomain(url),
+              siteType: inferSiteType(url),
+              status: isLocked ? 'locked' : ct.active ? 'active' : 'inactive',
               isAgentTarget: ct.id === selectedTargetTabId,
-              windowId: ct.windowId || 1,
-              windowName: ct.windowId === 1 ? 'Current Window' : `Window ${ct.windowId}`,
-              elementCount: 18,
-              piiShielded: true,
-              lastUpdated: ct.active ? 'Active now' : 'Background',
+              windowId: winId,
+              windowName: winId === firstWinId ? 'Current Window' : `Window ${winId}`,
+              elementCount: 0,
+              piiShielded: !url.startsWith('chrome://') && !url.startsWith('about:'),
+              lastUpdated: isLocked ? 'Locked by agent' : ct.active ? 'Active now' : 'Background',
             };
           });
-          setTabs(loaded);
-        }
+        setTabs(loaded);
       });
+    };
+
+    syncChromeTabs();
+
+    if (typeof chrome !== 'undefined' && chrome.tabs) {
+      chrome.tabs.onCreated?.addListener(syncChromeTabs);
+      chrome.tabs.onRemoved?.addListener(syncChromeTabs);
+      chrome.tabs.onUpdated?.addListener(syncChromeTabs);
+      chrome.tabs.onActivated?.addListener(syncChromeTabs);
+      return () => {
+        chrome.tabs.onCreated?.removeListener(syncChromeTabs);
+        chrome.tabs.onRemoved?.removeListener(syncChromeTabs);
+        chrome.tabs.onUpdated?.removeListener(syncChromeTabs);
+        chrome.tabs.onActivated?.removeListener(syncChromeTabs);
+      };
     }
-  }, [selectedTargetTabId]);
+  }, [selectedTargetTabId, targetTabs, lockedTabIds]);
 
   // Calculate status counts
   const counts = useMemo(() => {
@@ -331,7 +278,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
       case 'active':
         return (
           <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-[#10b981]/15 text-[#34d399] border border-[#10b981]/25 flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#10b981] animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#10b981]" />
             Active
           </span>
         );
@@ -360,9 +307,9 @@ export const TabsView: React.FC<TabsViewProps> = ({
   };
 
   return (
-    <div className="flex-1 h-full flex flex-col bg-[#07080a] text-ivory-100 font-sans overflow-hidden">
+    <div className="tabs-view flex-1 h-full min-w-0 flex flex-col bg-[#07080a] text-ivory-100 font-sans overflow-hidden">
       {/* 1. Header Bar */}
-      <header className="px-6 pt-5 pb-4 flex items-center justify-between border-b border-white/[0.06] shrink-0 bg-[#07080a]">
+      <header className="tabs-header px-6 pt-5 pb-4 flex items-center justify-between border-b border-white/[0.06] shrink-0 bg-[#07080a]">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-white font-sans">
             Tabs
@@ -389,7 +336,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
           {/* Open New Tab Button */}
           <button
             onClick={handleOpenNewTab}
-            className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#e7d9bf] via-[#f3ebe0] to-[#fbf8f2] text-black font-semibold text-xs flex items-center gap-1.5 hover:opacity-95 transition-all shadow-md active:scale-95 shrink-0"
+            className="min-h-10 px-3.5 py-1.5 rounded-lg bg-gold/20 border border-gold/30 text-gold-light font-medium text-sm flex items-center gap-1.5 hover:bg-gold/25 transition-colors shrink-0"
           >
             <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
             <span>Open New Tab</span>
@@ -398,9 +345,9 @@ export const TabsView: React.FC<TabsViewProps> = ({
       </header>
 
       {/* 2. Filter Toolbar */}
-      <div className="px-6 py-3 border-b border-white/[0.06] flex items-center justify-between shrink-0 bg-[#0a0c10] text-xs">
+      <div className="tabs-toolbar px-6 py-3 border-b border-white/[0.06] flex items-center justify-between shrink-0 bg-[#0a0c10] text-xs">
         {/* Status Filter Badges */}
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="tabs-filters flex items-center gap-1.5 overflow-x-auto">
           {[
             { id: 'all' as TabStatusFilter, label: 'All Tabs', count: counts.all },
             { id: 'active' as TabStatusFilter, label: 'Active', count: counts.active },
@@ -419,7 +366,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
             >
               <span>{f.label}</span>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
                   statusFilter === f.id
                     ? 'bg-white/20 text-white'
                     : 'bg-white/5 text-ivory-muted/60'
@@ -432,7 +379,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
         </div>
 
         {/* Right Tools: Window Selector, Select All, Grid/List view */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="tabs-tools flex items-center gap-3 shrink-0">
           {/* Current Window Dropdown */}
           <div className="relative">
             <button
@@ -472,7 +419,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
               type="checkbox"
               checked={
                 filteredTabs.length > 0 &&
-                selectedTabIds.size === filteredTabs.length
+                filteredTabs.every((tab) => selectedTabIds.has(tab.id))
               }
               onChange={(e) => handleSelectAll(e.target.checked)}
               className="rounded bg-white/10 border-white/20 text-gold focus:ring-0 w-3.5 h-3.5"
@@ -509,7 +456,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
       </div>
 
       {/* 3. Main Tabs Content (Grid or List) */}
-      <div className="flex-1 overflow-y-auto p-6 bg-[#07080a]">
+      <div className="tabs-content flex-1 min-w-0 overflow-y-auto p-6 bg-[#07080a]">
         {filteredTabs.length === 0 ? (
           <div className="text-center py-16 text-xs text-ivory-muted/60">
             No tabs found matching your query or filter.
@@ -561,6 +508,8 @@ export const TabsView: React.FC<TabsViewProps> = ({
                         {/* Three dots menu */}
                         <div className="relative">
                           <button
+                            type="button"
+                            aria-label={`More actions for ${tab.title}`}
                             onClick={() =>
                               setActiveMenuTabId(
                                 activeMenuTabId === tab.id ? null : tab.id
@@ -620,7 +569,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
                         </div>
                         <div className="flex items-center gap-1.5">
                           <div className="h-5 flex-1 rounded bg-white/[0.04] border border-white/[0.08] flex items-center justify-between px-2">
-                            <span className="text-[8px] font-mono text-emerald-400">
+                            <span className="text-[11px] font-mono text-emerald-400">
                               {tab.elementCount} elements grounded
                             </span>
                             {tab.piiShielded && (
@@ -643,7 +592,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
                       onClick={() => onSelectTargetTab(tab.id)}
                       className={`w-full py-1.5 px-3 rounded-xl text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
                         isTarget
-                          ? 'bg-gradient-to-r from-[#e7d9bf] via-[#f3ebe0] to-[#fbf8f2] text-black font-semibold shadow-[0_0_12px_rgba(240,230,210,0.25)]'
+                          ? 'bg-gold/20 border border-gold/30 text-gold-light font-medium'
                           : 'bg-white/[0.05] hover:bg-white/10 text-ivory-200 border border-white/10'
                       }`}
                     >
@@ -713,7 +662,7 @@ export const TabsView: React.FC<TabsViewProps> = ({
                       onClick={() => onSelectTargetTab(tab.id)}
                       className={`py-1 px-3 rounded-xl text-xs font-medium transition-all ${
                         isTarget
-                          ? 'bg-gradient-to-r from-[#e7d9bf] via-[#f3ebe0] to-[#fbf8f2] text-black font-semibold shadow-md'
+                          ? 'bg-gold/20 border border-gold/30 text-gold-light font-medium'
                           : 'bg-white/[0.05] hover:bg-white/10 text-ivory-200 border border-white/10'
                       }`}
                     >

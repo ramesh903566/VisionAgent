@@ -5,6 +5,11 @@ export default {
   ],
   theme: {
     extend: {
+      spacing: {
+        '1.5': '0.5rem',
+        '2.5': '0.75rem',
+        '3.5': '1rem',
+      },
       colors: {
         obsidian: {
           950: '#07080a',
@@ -47,7 +52,7 @@ export default {
         'card-glow': '0 4px 20px -2px rgba(0, 0, 0, 0.5)',
       },
       borderRadius: {
-        '2xl': '18px',
+        '2xl': '16px',
         '3xl': '24px',
         '4xl': '32px',
       }

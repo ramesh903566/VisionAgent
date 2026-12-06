@@ -19,6 +19,7 @@ dependencies = [
 [tool.pytest.ini_options]
 testpaths = ["tests", "backend/tests"]
 pythonpath = ["src", "backend/src"]
+addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
 
 [tool.ruff]

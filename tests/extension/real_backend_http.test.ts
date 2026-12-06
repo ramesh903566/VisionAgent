@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn, ChildProcess } from 'child_process';
+import path from 'path';
 import { BackendClient } from '../../extension/shared/backend-client';
 import { ActionProposalValidator } from '../../extension/shared/action-validator';
 import { handleMessage } from '../../extension/background/service-worker';
@@ -13,17 +14,18 @@ describe('Real Live Backend HTTP Integration Test', () => {
 
   beforeAll(async () => {
     // 1. Launch real FastAPI backend server
+    const uvicornPath = path.resolve(process.cwd(), '.venv/bin/uvicorn');
     serverProcess = spawn(
-      '.venv/bin/uvicorn',
+      uvicornPath,
       ['visionagent_api.main:app', '--host', '127.0.0.1', '--port', PORT.toString()],
       {
         cwd: process.cwd(),
         env: {
           ...process.env,
-          PYTHONPATH: 'backend/src',
+          PYTHONPATH: path.resolve(process.cwd(), 'backend/src'),
           VISIONAGENT_PROVIDER: 'rule',
         },
-        stdio: 'pipe',
+        stdio: 'inherit',
       }
     );
 

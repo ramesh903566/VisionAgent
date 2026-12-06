@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Search,
   Sun,
@@ -41,35 +41,57 @@ import {
   Plus,
   MousePointer,
   CircleDot,
+  Mic,
+  Volume2,
+  RefreshCw,
+  Cpu,
 } from 'lucide-react';
 import {
   AdvancedSettings,
   AgentSettings,
+  BackendStatus,
+  DualModelConfigResponse,
+  DualModelHealthResponse,
+  DualModelPreferences,
+  DualModelPrivacyStatus,
   IntegrationFilter,
   IntegrationProvider,
   IntegrationProviderId,
   PrivacySecuritySettings,
   SettingsCategory,
+  ThemeMode,
   UserSettings,
+  VoiceAgentSettings,
 } from '@/shared/types';
+import { BackendClient } from '@/shared/backend-client';
+import { DEFAULT_PROVIDER_MODELS, STORAGE_KEYS } from '@/shared/constants';
 import { AgentPreviewOrb } from './AgentPreviewOrb';
 import { ConnectAIProviderModal } from './ConnectAIProviderModal';
+import {
+  DEFAULT_VOICE_AGENT_SETTINGS,
+  isVoiceAgentLanguage,
+  persistVoiceAgentSettings,
+} from '@/shared/voice-agent-settings';
 
 interface SettingsViewProps {
   onClearHistory?: () => void;
+  onThemeChange?: (theme: ThemeMode) => void;
+  voiceAgentSettings: VoiceAgentSettings;
+  onVoiceAgentSettingsChange: (settings: VoiceAgentSettings) => void;
+  backendStatus?: BackendStatus;
 }
 
 const defaultProviders: IntegrationProvider[] = [
   {
     id: 'gemini',
     name: 'Google Gemini',
-    isConnected: true,
-    activeModel: 'Gemini 3.1 Pro (Default)',
-    availableModels: ['Gemini 3.1 Pro', 'Gemini 1.5 Pro', 'Gemini 1.5 Flash'],
+    isConnected: false,
+    activeModel: DEFAULT_PROVIDER_MODELS.gemini,
+    availableModels: [DEFAULT_PROVIDER_MODELS.gemini, 'gemini-2.5-pro', 'gemini-2.5-flash'],
     description: 'State-of-the-art multimodal model with strong vision and reasoning capabilities.',
     longDescription:
       'Google Gemini offers powerful multimodal capabilities, ideal for vision-based browser understanding and complex task reasoning.',
-    apiKey: '••••••••••••••••',
+    apiKey: '',
     capabilities: [
       'Vision understanding (screenshots)',
       'Multimodal reasoning',
@@ -83,13 +105,13 @@ const defaultProviders: IntegrationProvider[] = [
   {
     id: 'openai',
     name: 'OpenAI',
-    isConnected: true,
-    activeModel: 'GPT-4o',
-    availableModels: ['GPT-4o', 'GPT-4o mini', 'o1-preview'],
+    isConnected: false,
+    activeModel: DEFAULT_PROVIDER_MODELS.openai,
+    availableModels: [DEFAULT_PROVIDER_MODELS.openai, 'gpt-4o-mini', 'gpt-4.1'],
     description: 'Powerful models for advanced reasoning, planning and tool use.',
     longDescription:
       'Powerful models for advanced reasoning, planning and tool use in complex web environments.',
-    apiKey: '••••••••••••••••',
+    apiKey: '',
     capabilities: [
       'Vision understanding (screenshots)',
       'Multimodal reasoning',
@@ -104,11 +126,11 @@ const defaultProviders: IntegrationProvider[] = [
     id: 'anthropic',
     name: 'Anthropic',
     isConnected: false,
-    activeModel: 'Claude 3.5 Sonnet',
-    availableModels: ['Claude 3.5 Sonnet', 'Claude 3.5 Haiku', 'Claude 3 Opus'],
+    activeModel: DEFAULT_PROVIDER_MODELS.anthropic,
+    availableModels: [DEFAULT_PROVIDER_MODELS.anthropic, 'claude-haiku-4-5', 'claude-opus-4-1'],
     description: 'Claude models with excellent reasoning and safety.',
     longDescription:
-      'Claude 3.5 Sonnet provides nuanced DOM reasoning, safety-first alignment and superior computer-use capabilities.',
+      'Claude provides nuanced DOM reasoning, safety-first alignment, and structured tool-use execution.',
     apiKey: '',
     capabilities: [
       'Vision understanding (screenshots)',
@@ -162,8 +184,8 @@ const defaultProviders: IntegrationProvider[] = [
     id: 'ollama',
     name: 'Ollama',
     isConnected: false,
-    activeModel: 'llama3.2-vision:latest',
-    availableModels: ['llama3.2-vision:latest', 'llava:latest', 'qwen2.5:latest'],
+    activeModel: DEFAULT_PROVIDER_MODELS.ollama,
+    availableModels: [DEFAULT_PROVIDER_MODELS.ollama, 'llava:latest', 'qwen2.5:latest'],
     description: 'Run open-source models locally on your device.',
     longDescription:
       'Run open-source models locally on your device with 100% data residency and zero cloud transmission.',
@@ -185,17 +207,17 @@ const providerOptions = [
   {
     name: 'Google Gemini',
     iconId: 'gemini' as IntegrationProviderId,
-    models: ['Gemini 3.1 Pro', 'Gemini 1.5 Pro', 'Gemini 1.5 Flash'],
+    models: [DEFAULT_PROVIDER_MODELS.gemini, 'gemini-2.5-pro', 'gemini-2.5-flash'],
   },
   {
     name: 'OpenAI',
     iconId: 'openai' as IntegrationProviderId,
-    models: ['GPT-4o', 'GPT-4o mini', 'o1-preview'],
+    models: [DEFAULT_PROVIDER_MODELS.openai, 'gpt-4o-mini', 'gpt-4.1'],
   },
   {
     name: 'Anthropic',
     iconId: 'anthropic' as IntegrationProviderId,
-    models: ['Claude 3.5 Sonnet', 'Claude 3.5 Haiku', 'Claude 3 Opus'],
+    models: [DEFAULT_PROVIDER_MODELS.anthropic, 'claude-haiku-4-5', 'claude-opus-4-1'],
   },
   {
     name: 'Groq',
@@ -210,13 +232,13 @@ const providerOptions = [
   {
     name: 'Ollama',
     iconId: 'ollama' as IntegrationProviderId,
-    models: ['llama3.2-vision:latest', 'llava:latest', 'qwen2.5:latest'],
+    models: [DEFAULT_PROVIDER_MODELS.ollama, 'llava:latest', 'qwen2.5:latest'],
   },
 ];
 
 const defaultAdvancedSettings: AdvancedSettings = {
   defaultProvider: 'Google Gemini',
-  defaultModel: 'Gemini 3.1 Pro',
+  defaultModel: DEFAULT_PROVIDER_MODELS.gemini,
   temperature: 0.7,
   maxOutputTokens: 2048,
   topP: 0.9,
@@ -233,10 +255,23 @@ const defaultAdvancedSettings: AdvancedSettings = {
   allowLocalModel: false,
 };
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  onClearHistory,
+  onThemeChange,
+  voiceAgentSettings,
+  onVoiceAgentSettingsChange,
+  backendStatus,
+}) => {
   const [searchQuery, setSearchQuery] = useState('');
   // User requested: Highlight Advanced
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>('advanced');
+  const settingsLayoutRef = useRef<HTMLDivElement>(null);
+  const settingsContentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    settingsLayoutRef.current?.scrollTo({ top: 0 });
+    settingsContentRef.current?.scrollTo({ top: 0 });
+  }, [activeCategory]);
 
   // General settings state
   const [settings, setSettings] = useState<UserSettings>(() => {
@@ -255,14 +290,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
       showNotifications: true,
       agentMode: 'Balanced',
       screenshotQuality: 'High (1920x1080)',
-      localStorageUsed: '5.2 GB used',
+      localStorageUsed: 'Local cache',
       defaultBrowser: 'Google Chrome',
       keepDataOnDevice: true,
       autoDetectPII: true,
       userName: 'VisionAgent User',
-      userEmail: 'user@example.com',
+      userEmail: '',
     };
   });
+
+  const updateTheme = (theme: ThemeMode) => {
+    setSettings((previous) => ({ ...previous, theme }));
+    onThemeChange?.(theme);
+  };
 
   // Agent settings state
   const [agentSettings, setAgentSettings] = useState<AgentSettings>(() => {
@@ -274,7 +314,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
     }
     return {
       mode: 'Balanced',
-      model: 'Gemini 3.1 Pro (Default)',
+      model: `${DEFAULT_PROVIDER_MODELS.gemini} (Backend default)`,
       autoSelectTargetTab: true,
       confirmBeforeActions: false,
       takeScreenshotsDuringTask: true,
@@ -310,16 +350,188 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
     };
   });
 
-  // Integrations state
-  const [providers, setProviders] = useState<IntegrationProvider[]>(() => {
-    try {
-      const saved = localStorage.getItem('visionagent_integrations_providers');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // fallback
+  // Remote vision & remote sanitized-text consent states (both default strictly to false)
+  const [remoteVisionConsent, setRemoteVisionConsent] = useState<boolean>(false);
+  const [remoteTextConsent, setRemoteTextConsent] = useState<boolean>(false);
+
+  // Dual-model configuration & health state from backend
+  const [dualModelConfig, setDualModelConfig] = useState<DualModelConfigResponse | null>(null);
+  const [dualModelHealth, setDualModelHealth] = useState<DualModelHealthResponse | null>(null);
+  const [dualModelPrivacy, setDualModelPrivacy] = useState<DualModelPrivacyStatus | null>(null);
+  const [dualModelLoading, setDualModelLoading] = useState<boolean>(false);
+  const [connectionTestStatus, setConnectionTestStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get(
+        [STORAGE_KEYS.REMOTE_VISION_CONSENT, STORAGE_KEYS.REMOTE_TEXT_CONSENT],
+        (result) => {
+          setRemoteVisionConsent(result?.[STORAGE_KEYS.REMOTE_VISION_CONSENT] === true);
+          setRemoteTextConsent(result?.[STORAGE_KEYS.REMOTE_TEXT_CONSENT] === true);
+        }
+      );
+    } else {
+      try {
+        const savedVision = localStorage.getItem(STORAGE_KEYS.REMOTE_VISION_CONSENT);
+        if (savedVision) setRemoteVisionConsent(JSON.parse(savedVision) === true);
+        const savedText = localStorage.getItem(STORAGE_KEYS.REMOTE_TEXT_CONSENT);
+        if (savedText) setRemoteTextConsent(JSON.parse(savedText) === true);
+      } catch {
+        // default false
+      }
     }
-    return defaultProviders;
-  });
+  }, []);
+
+  const refreshDualModelStatus = async () => {
+    setDualModelLoading(true);
+    try {
+      const client = new BackendClient();
+      const [cfgRes, healthRes, privRes] = await Promise.all([
+        client.getModelConfig(),
+        client.getModelsHealth(),
+        client.getPrivacyStatus(),
+      ]);
+      if (cfgRes.ok) setDualModelConfig(cfgRes.data);
+      if (healthRes.ok) setDualModelHealth(healthRes.data);
+      if (privRes.ok) setDualModelPrivacy(privRes.data);
+    } finally {
+      setDualModelLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshDualModelStatus();
+  }, [backendStatus?.provider, backendStatus?.providerConnected]);
+
+  const handleToggleRemoteVisionConsent = (val: boolean) => {
+    setRemoteVisionConsent(val);
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ [STORAGE_KEYS.REMOTE_VISION_CONSENT]: val });
+    }
+    try {
+      localStorage.setItem(STORAGE_KEYS.REMOTE_VISION_CONSENT, JSON.stringify(val));
+    } catch {
+      // ignore
+    }
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage({
+        type: 'SET_REMOTE_VISION_CONSENT',
+        payload: { consent: val },
+      });
+    } else {
+      new BackendClient().updateModelPreferences({ allow_remote_screenshots: val }).catch(() => null);
+    }
+  };
+
+  const handleToggleRemoteTextConsent = (val: boolean) => {
+    setRemoteTextConsent(val);
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ [STORAGE_KEYS.REMOTE_TEXT_CONSENT]: val });
+    }
+    try {
+      localStorage.setItem(STORAGE_KEYS.REMOTE_TEXT_CONSENT, JSON.stringify(val));
+    } catch {
+      // ignore
+    }
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage({
+        type: 'SET_REMOTE_TEXT_CONSENT',
+        payload: { consent: val },
+      });
+    } else {
+      new BackendClient().updateModelPreferences({ allow_cloud_text_context: val }).catch(() => null);
+    }
+  };
+
+  const handleUpdateDualModelPrefs = async (patch: Partial<DualModelPreferences>) => {
+    setConnectionTestStatus(null);
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage(
+        {
+          type: 'UPDATE_DUAL_MODEL_PREFS',
+          payload: patch,
+        },
+        (res) => {
+          if (res?.success && res?.config) {
+            setDualModelConfig(res.config);
+            if (res.config.privacy_status) setDualModelPrivacy(res.config.privacy_status);
+          } else {
+            void refreshDualModelStatus();
+          }
+        }
+      );
+    } else {
+      const res = await new BackendClient().updateModelPreferences(patch);
+      if (res.ok) {
+        setDualModelConfig((prev) =>
+          prev
+            ? { ...prev, preferences: res.data.preferences }
+            : prev
+        );
+        void refreshDualModelStatus();
+      }
+    }
+  };
+
+  const handleTestDualConnection = async (
+    provider: 'ollama' | 'gemini' | 'openai' | 'anthropic',
+    model?: string
+  ) => {
+    setConnectionTestStatus(`Testing ${provider}...`);
+    const res = await new BackendClient().testProviderConnection(provider, model);
+    if (res.ok) {
+      setConnectionTestStatus(
+        res.data.connected
+          ? `${provider} (${res.data.model || 'default'}): Connected`
+          : `${provider}: Unavailable`
+      );
+    } else {
+      setConnectionTestStatus(`${provider}: ${res.error.message}`);
+    }
+    await refreshDualModelStatus();
+  };
+
+  // Integrations state wired dynamically to FastAPI backend /v1/capabilities
+  const [providers, setProviders] = useState<IntegrationProvider[]>(defaultProviders);
+  const [backendModels, setBackendModels] = useState<Record<string, string>>(DEFAULT_PROVIDER_MODELS);
+
+  useEffect(() => {
+    const client = new BackendClient();
+    client.getCapabilities().then((res) => {
+      if (!res.ok) return;
+      const caps = res.data;
+      const models = caps.configured_models || {};
+      const configured = caps.configured_providers || {};
+      setBackendModels((prev) => ({ ...prev, ...models }));
+
+      setProviders((prev) =>
+        prev.map((p) => {
+          const envModel = models[p.id];
+          const isServerConfigured = configured[p.id] === true;
+          const isActiveAndConnected =
+            caps.active_provider === p.id
+              ? backendStatus?.providerConnected ?? isServerConfigured
+              : isServerConfigured;
+
+          return {
+            ...p,
+            activeModel: envModel || p.activeModel,
+            availableModels:
+              envModel && !p.availableModels.includes(envModel)
+                ? [envModel, ...p.availableModels]
+                : p.availableModels,
+            isConnected: isActiveAndConnected,
+          };
+        })
+      );
+
+      const activeModelId = models[caps.active_provider] || DEFAULT_PROVIDER_MODELS.gemini;
+      setAgentSettings((prev) => ({
+        ...prev,
+        model: `${activeModelId} (Backend active: ${caps.active_provider})`,
+      }));
+    });
+  }, [backendStatus?.provider, backendStatus?.providerConnected]);
 
   const [selectedProviderId, setSelectedProviderId] = useState<IntegrationProviderId>('gemini');
   const [integrationFilter, setIntegrationFilter] = useState<IntegrationFilter>('all');
@@ -362,7 +574,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
 
   useEffect(() => {
     try {
-      localStorage.setItem('visionagent_integrations_providers', JSON.stringify(providers));
+      // Never persist API keys in ordinary settings storage (T6.10 privacy boundary)
+      const sanitizedProviders = providers.map(({ apiKey: _secret, ...rest }) => ({
+        ...rest,
+        apiKey: '',
+      }));
+      localStorage.setItem('visionagent_integrations_providers', JSON.stringify(sanitizedProviders));
     } catch {
       // ignore
     }
@@ -410,6 +627,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
   const showToast = (msg: string) => {
     setNotificationToast(msg);
     setTimeout(() => setNotificationToast(null), 2500);
+  };
+
+  const updateVoiceAgentSettings = (updates: Partial<VoiceAgentSettings>) => {
+    const nextSettings = { ...voiceAgentSettings, ...updates };
+    onVoiceAgentSettingsChange(nextSettings);
+    if (!persistVoiceAgentSettings(nextSettings)) {
+      showToast('Voice settings could not be saved. Check browser storage and try again.');
+    }
   };
 
   const categories = [
@@ -585,7 +810,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
           ? {
               ...p,
               isConnected: true,
-              apiKey: inputVal.trim() || '••••••••••••••••',
+              apiKey: '',
               activeModel: model || p.activeModel,
               baseUrl: baseUrl || p.baseUrl,
             }
@@ -731,9 +956,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
   };
 
   return (
-    <div className="flex-1 h-full flex flex-col bg-[#07080a] text-ivory-100 font-sans overflow-hidden">
+    <div className="settings-view flex-1 h-full flex flex-col bg-[#07080a] text-ivory-100 font-sans overflow-hidden">
       {/* 1. Header Bar */}
-      <header className="px-6 pt-5 pb-4 flex items-center justify-between border-b border-white/[0.06] shrink-0 bg-[#07080a]">
+      <header className="settings-header px-6 pt-5 pb-4 flex items-center justify-between border-b border-white/[0.06] shrink-0 bg-[#07080a]">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-white font-sans">
             Settings
@@ -757,9 +982,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
       </header>
 
       {/* 2. Main Three-Column Layout */}
-      <div className="flex-1 flex overflow-hidden">
+      <div ref={settingsLayoutRef} className="settings-layout flex-1 flex overflow-hidden">
         {/* Left Inner Navigation Rail */}
-        <div className="w-64 border-r border-white/[0.06] p-4 space-y-1.5 shrink-0 bg-[#07080a] overflow-y-auto">
+        <div className="settings-nav w-64 border-r border-white/[0.06] p-4 space-y-1.5 shrink-0 bg-[#07080a] overflow-y-auto">
           {filteredCategories.map((cat) => {
             const Icon = cat.icon;
             const isActive = activeCategory === cat.id;
@@ -770,7 +995,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                 onClick={() => setActiveCategory(cat.id)}
                 className={`w-full text-left p-3 rounded-2xl transition-all flex items-start gap-3 group ${
                   isActive
-                    ? 'bg-gradient-to-r from-[#e7d9bf] via-[#f3ebe0] to-[#fbf8f2] text-black shadow-card-glow'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-card-glow'
                     : 'bg-[#10131b]/60 border border-white/[0.05] hover:bg-[#141824] hover:border-white/10'
                 }`}
               >
@@ -803,7 +1028,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
         </div>
 
         {/* Center Panel */}
-        <div className="flex-1 overflow-y-auto p-6 bg-[#0a0c10] border-r border-white/[0.06]">
+        <div
+          ref={settingsContentRef}
+          className="settings-content flex-1 overflow-y-auto p-6 bg-[#0a0c10] border-r border-white/[0.06]"
+        >
           {activeCategory === 'privacy' ? (
             /* PRIVACY & SECURITY VIEW (Matching Reference) */
             <div className="max-w-xl space-y-5">
@@ -946,6 +1174,95 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                         }`}
                       />
                     </button>
+                  </div>
+
+                  {/* Toggle 4A: Independent Sanitized Cloud Text Consent */}
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-6 h-6 rounded-md bg-white/[0.04] flex items-center justify-center text-ivory-muted shrink-0 mt-0.5">
+                        <Cloud className="w-3.5 h-3.5" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-medium text-white">
+                          Allow sanitized text context to cloud provider
+                        </div>
+                        <div className="text-[10px] text-ivory-muted/60">
+                          Only local Ollama-inspected &amp; redacted task/DOM context leaves your device when enabled (defaults to off)
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      data-testid="toggle-remote-text-consent"
+                      onClick={() => handleToggleRemoteTextConsent(!remoteTextConsent)}
+                      className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 ${
+                        remoteTextConsent ? 'bg-[#f4efe6]' : 'bg-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`block w-5 h-5 rounded-full transition-transform ${
+                          remoteTextConsent
+                            ? 'translate-x-5 bg-black'
+                            : 'translate-x-0 bg-white/70'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Toggle 4B: Independent Remote Screenshot Consent */}
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-6 h-6 rounded-md bg-white/[0.04] flex items-center justify-center text-ivory-muted shrink-0 mt-0.5">
+                        <Eye className="w-3.5 h-3.5" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-medium text-white">
+                          Allow sanitized screenshots to be processed remotely
+                        </div>
+                        <div className="text-[10px] text-ivory-muted/60">
+                          Transmit locally masked viewport screenshots to remote AI providers when enabled (defaults to off)
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      data-testid="toggle-remote-vision-consent"
+                      onClick={() => handleToggleRemoteVisionConsent(!remoteVisionConsent)}
+                      className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 ${
+                        remoteVisionConsent ? 'bg-[#f4efe6]' : 'bg-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`block w-5 h-5 rounded-full transition-transform ${
+                          remoteVisionConsent
+                            ? 'translate-x-5 bg-black'
+                            : 'translate-x-0 bg-white/70'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Local Privacy Inspection Status Readout */}
+                  <div className="mt-2 p-2.5 rounded-xl bg-[#0e1017] border border-white/[0.06] flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-2 text-ivory-muted">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>
+                        Local Privacy Inspection:{' '}
+                        <strong className="text-white">
+                          {dualModelPrivacy?.status
+                            ? dualModelPrivacy.status.toUpperCase()
+                            : 'UNVERIFIED'}
+                        </strong>
+                        {dualModelPrivacy?.last_inspection_id
+                          ? ` • ${dualModelPrivacy.violations_count} violation(s)`
+                          : ''}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-ivory-muted/60">
+                      {dualModelPrivacy?.status === 'blocked'
+                        ? 'Blocked'
+                        : dualModelPrivacy?.status === 'passed'
+                          ? 'Passed'
+                          : 'Fail-Closed'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1246,7 +1563,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                   Choose the default behavior for the agent.
                 </p>
 
-                <div className="grid grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {(['Balanced', 'Fast', 'Careful', 'Custom'] as const).map((m) => (
                     <div
                       key={m}
@@ -1293,8 +1610,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                   Model used for reasoning and planning tasks.
                 </p>
 
-                <div className="flex items-center gap-2.5">
-                  <div className="relative flex-1">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                  <div className="relative min-w-0 w-full flex-1">
                     <button
                       onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
                       className="w-full flex items-center justify-between bg-[#161a26] border border-white/10 rounded-xl px-3 py-2 text-xs text-ivory-100 hover:border-white/20 transition-all"
@@ -1309,10 +1626,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                     {isModelDropdownOpen && (
                       <div className="absolute left-0 right-0 mt-1 bg-[#161a26] border border-white/15 rounded-xl p-1 shadow-2xl z-30 space-y-0.5 text-xs">
                         {[
-                          'Gemini 3.1 Pro (Default)',
-                          'Gemini 1.5 Pro',
-                          'Claude 3.5 Sonnet (Reasoner)',
-                          'Local Small VLM (On-Device)',
+                          `${backendModels.gemini || DEFAULT_PROVIDER_MODELS.gemini} (Google Gemini)`,
+                          `${backendModels.openai || DEFAULT_PROVIDER_MODELS.openai} (OpenAI)`,
+                          `${backendModels.anthropic || DEFAULT_PROVIDER_MODELS.anthropic} (Anthropic)`,
+                          `${backendModels.ollama || DEFAULT_PROVIDER_MODELS.ollama} (Local Ollama)`,
+                          `${backendModels.rule || DEFAULT_PROVIDER_MODELS.rule} (Offline Rule Engine)`,
                         ].map((m) => (
                           <button
                             key={m}
@@ -1339,11 +1657,125 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
 
                   <button
                     onClick={() => setShowModelConfigModal(true)}
-                    className="px-3.5 py-2 rounded-xl bg-[#181c28] border border-white/10 hover:border-white/20 text-xs text-ivory-100 flex items-center gap-1.5 transition-all hover:bg-[#1f2434] shrink-0 font-medium"
+                    className="w-full sm:w-auto justify-center px-3.5 py-2 rounded-xl bg-[#181c28] border border-white/10 hover:border-white/20 text-xs text-ivory-100 flex items-center gap-1.5 transition-all hover:bg-[#1f2434] shrink-0 font-medium"
                   >
                     <span>Configure</span>
                     <span>→</span>
                   </button>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-[#11141d] border border-white/[0.06] shadow-card-glow">
+                <div className="flex items-center gap-2 mb-1">
+                  <Mic className="w-4 h-4 text-ivory-muted" />
+                  <h3 className="text-xs font-semibold text-white">Voice Agent</h3>
+                </div>
+                <p className="text-[11px] text-ivory-muted/70 mb-4">
+                  Set up spoken task input and agent replies. Listening always requires starting voice
+                  mode in Chat and accepting its audio-processing notice.
+                </p>
+
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-ivory-100">Enable voice agent</p>
+                      <p className="text-[11px] text-ivory-muted/70 mt-0.5">
+                        Show the voice control in Chat.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Enable voice agent"
+                      aria-checked={voiceAgentSettings.enabled}
+                      onClick={() =>
+                        updateVoiceAgentSettings({ enabled: !voiceAgentSettings.enabled })
+                      }
+                      className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 ${
+                        voiceAgentSettings.enabled ? 'bg-gold' : 'bg-white/20'
+                      }`}
+                    >
+                      <span
+                        className={`block w-5 h-5 rounded-full transition-transform ${
+                          voiceAgentSettings.enabled
+                            ? 'translate-x-5 bg-black'
+                            : 'translate-x-0 bg-white/70'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0 flex items-start gap-2.5">
+                      <Volume2 className="w-4 h-4 text-ivory-muted mt-0.5 shrink-0" />
+                      <div>
+                        <p className="text-xs font-medium text-ivory-100">Speak agent replies</p>
+                        <p className="text-[11px] text-ivory-muted/70 mt-0.5">
+                          Read responses aloud while voice mode is active.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Speak agent replies"
+                      aria-checked={voiceAgentSettings.speakReplies}
+                      onClick={() =>
+                        updateVoiceAgentSettings({
+                          speakReplies: !voiceAgentSettings.speakReplies,
+                        })
+                      }
+                      className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 ${
+                        voiceAgentSettings.speakReplies ? 'bg-gold' : 'bg-white/20'
+                      }`}
+                    >
+                      <span
+                        className={`block w-5 h-5 rounded-full transition-transform ${
+                          voiceAgentSettings.speakReplies
+                            ? 'translate-x-5 bg-black'
+                            : 'translate-x-0 bg-white/70'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                    <div>
+                      <label
+                        htmlFor="voice-agent-language"
+                        className="text-xs font-medium text-ivory-100"
+                      >
+                        Speech language
+                      </label>
+                      <p className="text-[11px] text-ivory-muted/70 mt-0.5">
+                        Browser language availability may vary.
+                      </p>
+                    </div>
+                    <select
+                      id="voice-agent-language"
+                      value={voiceAgentSettings.language}
+                      onChange={(event) => {
+                        const language = event.target.value;
+                        if (isVoiceAgentLanguage(language)) {
+                          updateVoiceAgentSettings({ language });
+                        }
+                      }}
+                      className="min-h-10 w-full sm:w-auto bg-[#181c28] border border-white/10 rounded-xl px-3 py-2 text-xs text-ivory-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
+                    >
+                      <option value="device">Device language</option>
+                      <option value="en-US">English (United States)</option>
+                      <option value="en-GB">English (United Kingdom)</option>
+                      <option value="es-ES">Spanish</option>
+                      <option value="fr-FR">French</option>
+                      <option value="de-DE">German</option>
+                      <option value="hi-IN">Hindi</option>
+                    </select>
+                  </div>
+
+                  <p className="text-[11px] leading-relaxed text-ivory-muted/70 border-t border-white/[0.06] pt-3">
+                    Microphone audio may be processed by your browser&apos;s speech service. Spoken
+                    instructions are sent to the configured VisionAgent provider.
+                  </p>
                 </div>
               </div>
             </div>
@@ -1367,9 +1799,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                   Choose your preferred theme and visual style.
                 </p>
                 <div className="grid grid-cols-3 gap-3">
-                  <div
-                    onClick={() => setSettings({ ...settings, theme: 'light' })}
-                    className={`p-2 rounded-xl cursor-pointer transition-all border text-center ${
+                  <button
+                    type="button"
+                    aria-pressed={settings.theme === 'light'}
+                    onClick={() => updateTheme('light')}
+                    className={`p-2 rounded-xl cursor-pointer transition-colors border text-center ${
                       settings.theme === 'light'
                         ? 'border-gold/60 bg-gold/5'
                         : 'border-white/10 bg-[#0e1017] hover:border-white/20'
@@ -1385,13 +1819,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                     <div className="flex items-center justify-center gap-1.5 text-xs text-ivory-200">
                       <span>Light</span>
                     </div>
-                  </div>
+                  </button>
 
-                  <div
-                    onClick={() => setSettings({ ...settings, theme: 'dark' })}
-                    className={`p-2 rounded-xl cursor-pointer transition-all border text-center ${
+                  <button
+                    type="button"
+                    aria-pressed={settings.theme === 'dark'}
+                    onClick={() => updateTheme('dark')}
+                    className={`p-2 rounded-xl cursor-pointer transition-colors border text-center ${
                       settings.theme === 'dark'
-                        ? 'border-gold/60 bg-gold/5 shadow-[0_0_12px_rgba(212,175,55,0.15)]'
+                        ? 'border-gold/60 bg-gold/5'
                         : 'border-white/10 bg-[#0e1017] hover:border-white/20'
                     }`}
                   >
@@ -1405,17 +1841,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                     <div className="flex items-center justify-center gap-1.5 text-xs text-ivory-100 font-medium">
                       <span>Dark</span>
                     </div>
-                  </div>
+                  </button>
 
-                  <div
-                    onClick={() => setSettings({ ...settings, theme: 'system' })}
-                    className={`p-2 rounded-xl cursor-pointer transition-all border text-center ${
+                  <button
+                    type="button"
+                    aria-pressed={settings.theme === 'system'}
+                    onClick={() => updateTheme('system')}
+                    className={`p-2 rounded-xl cursor-pointer transition-colors border text-center ${
                       settings.theme === 'system'
                         ? 'border-gold/60 bg-gold/5'
                         : 'border-white/10 bg-[#0e1017] hover:border-white/20'
                     }`}
                   >
-                    <div className="aspect-[16/10] rounded-lg bg-gradient-to-r from-[#f0f2f5] to-[#07080a] border border-white/15 p-2 flex flex-col justify-between mb-2">
+                    <div className="theme-preview-system aspect-[16/10] rounded-lg border border-white/15 p-2 flex flex-col justify-between mb-2">
                       <div className="h-1.5 w-8 rounded bg-black/40" />
                       <div className="space-y-1">
                         <div className="h-1 w-full rounded bg-white/20" />
@@ -1425,7 +1863,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                     <div className="flex items-center justify-center gap-1.5 text-xs text-ivory-200">
                       <span>System</span>
                     </div>
-                  </div>
+                  </button>
                 </div>
               </div>
 
@@ -1483,16 +1921,245 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
               <div className="p-5 rounded-2xl bg-[#11141d] border border-white/[0.08] shadow-card-glow relative overflow-hidden flex items-center justify-between">
                 <div className="max-w-sm z-10">
                   <h3 className="text-sm font-semibold text-white mb-1.5">
-                    Connect your preferred AI models
+                    Dual-LLM Architecture &amp; AI Models
                   </h3>
                   <p className="text-xs text-ivory-muted/70 leading-relaxed">
-                    Choose and configure LLM providers to let VisionAgent reason, plan and perform tasks in the browser. Your API keys are encrypted and stored securely.
+                    All page perception is inspected locally by Ollama first. Cloud API credentials stay strictly on the backend environment and are never stored in browser extension storage.
                   </p>
                 </div>
 
                 {/* Subtle glowing orb from reference */}
                 <div className="relative shrink-0 w-24 h-24 flex items-center justify-center mr-2">
                   <AgentPreviewOrb size={95} mode="Careful" />
+                </div>
+              </div>
+
+              {/* AI Model Configuration Section */}
+              <div
+                data-testid="ai-model-configuration"
+                className="p-4 rounded-2xl bg-[#11141d] border border-white/[0.08] shadow-card-glow space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <Cpu className="w-3.5 h-3.5 text-gold" />
+                      <span>AI Model Configuration</span>
+                    </h3>
+                    <p className="text-[11px] text-ivory-muted/70 mt-0.5">
+                      Configure mandatory local Ollama privacy inspection and optional task reasoning mode.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => void refreshDualModelStatus()}
+                    disabled={dualModelLoading}
+                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-[11px] text-white flex items-center gap-1.5"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${dualModelLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* Card A: Mandatory Local Privacy Model (Ollama) */}
+                  <div className="p-3.5 rounded-xl bg-[#0e1017] border border-white/10 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-white">Local Privacy Model</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        Mandatory • Ollama
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] text-ivory-muted space-y-1">
+                      <div className="flex justify-between">
+                        <span>Connection:</span>
+                        <span className={dualModelHealth?.local_privacy_engine.available ? 'text-emerald-400' : 'text-amber-400'}>
+                          {dualModelHealth?.local_privacy_engine.available ? 'Connected' : 'Unavailable'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Privacy Engine:</span>
+                        <span className="text-white font-medium">
+                          {dualModelHealth?.local_privacy_engine.privacy_engine_status === 'ready'
+                            ? 'Ready'
+                            : 'Check Required'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] text-ivory-muted/70 mb-1">
+                        Ollama Model
+                      </label>
+                      <select
+                        aria-label="Local Privacy Model"
+                        value={
+                          dualModelConfig?.preferences.local_privacy_model ||
+                          dualModelHealth?.local_privacy_engine.model ||
+                          'llama3.2-vision'
+                        }
+                        onChange={(e) =>
+                          void handleUpdateDualModelPrefs({ local_privacy_model: e.target.value })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#11141d] border border-white/15 text-xs text-white"
+                      >
+                        {Array.from(
+                          new Set([
+                            dualModelConfig?.preferences.local_privacy_model || 'llama3.2-vision',
+                            ...(dualModelHealth?.local_privacy_engine.available_models || []),
+                            'llama3.2-vision',
+                          ])
+                        ).map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      onClick={() =>
+                        void handleTestDualConnection(
+                          'ollama',
+                          dualModelConfig?.preferences.local_privacy_model
+                        )
+                      }
+                      className="w-full py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-[11px] font-medium text-white"
+                    >
+                      Check Health
+                    </button>
+                  </div>
+
+                  {/* Card B: Task Reasoning Model (Optional Cloud or Local Only) */}
+                  <div className="p-3.5 rounded-xl bg-[#0e1017] border border-white/10 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-white">Task Reasoning Model</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/10 text-ivory-muted">
+                        {(dualModelConfig?.preferences.operating_mode || 'auto').replace('_', ' ')}
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] text-ivory-muted/70 mb-1">
+                        Operating Mode
+                      </label>
+                      <select
+                        aria-label="Operating Mode"
+                        value={dualModelConfig?.preferences.operating_mode || 'auto'}
+                        onChange={(e) =>
+                          void handleUpdateDualModelPrefs({
+                            operating_mode: e.target.value as 'auto' | 'local_only' | 'cloud_assisted',
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#11141d] border border-white/15 text-xs text-white"
+                      >
+                        <option value="local_only">Mode A: Local Only (Ollama)</option>
+                        <option value="auto">Auto (Local unless Cloud consented)</option>
+                        <option value="cloud_assisted">Mode B: Cloud Assisted (User Selected)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] text-ivory-muted/70 mb-1">
+                        Cloud Provider (API Key in Backend .env Only)
+                      </label>
+                      <select
+                        aria-label="Task Reasoning Provider"
+                        value={dualModelConfig?.preferences.cloud_provider || 'none'}
+                        onChange={(e) =>
+                          void handleUpdateDualModelPrefs({
+                            cloud_provider: e.target.value as 'none' | 'gemini' | 'openai' | 'anthropic',
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#11141d] border border-white/15 text-xs text-white"
+                      >
+                        <option value="none">Local Ollama Reasoning</option>
+                        <option value="gemini">Google Gemini ({backendModels.gemini || 'gemini-3.8-flash'})</option>
+                        <option value="openai">OpenAI ({backendModels.openai || 'gpt-4o'})</option>
+                        <option value="anthropic">Anthropic Claude ({backendModels.anthropic || 'claude-sonnet-5-5'})</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] pt-0.5">
+                      <span className="text-ivory-muted">Fallback to Local Ollama</span>
+                      <button
+                        aria-label="Toggle Local Fallback"
+                        onClick={() =>
+                          void handleUpdateDualModelPrefs({
+                            local_fallback_enabled: !(
+                              dualModelConfig?.preferences.local_fallback_enabled ?? true
+                            ),
+                          })
+                        }
+                        className={`w-9 h-5 rounded-full transition-colors relative p-0.5 ${
+                          (dualModelConfig?.preferences.local_fallback_enabled ?? true)
+                            ? 'bg-[#f4efe6]'
+                            : 'bg-white/15'
+                        }`}
+                      >
+                        <span
+                          className={`block w-4 h-4 rounded-full transition-transform ${
+                            (dualModelConfig?.preferences.local_fallback_enabled ?? true)
+                              ? 'translate-x-4 bg-black'
+                              : 'translate-x-0 bg-white/70'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[10px] text-ivory-muted/70">
+                      <span>Backend Credential:</span>
+                      <span className="text-white">
+                        {(() => {
+                          const cp = dualModelConfig?.preferences.cloud_provider || 'none';
+                          if (cp === 'none') return 'Not Required (Local)';
+                          return dualModelConfig?.cloud_credentials_configured?.[cp]
+                            ? 'Configured (.env)'
+                            : 'Missing in Backend .env';
+                        })()}
+                      </span>
+                    </div>
+
+                    <button
+                      onClick={() => {
+                        const cp = dualModelConfig?.preferences.cloud_provider;
+                        const target = cp && cp !== 'none' ? cp : 'ollama';
+                        void handleTestDualConnection(target);
+                      }}
+                      className="w-full py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-[11px] font-medium text-white"
+                    >
+                      Test Connection
+                    </button>
+                  </div>
+                </div>
+
+                {/* Independent Cloud Privacy Consent Summary */}
+                <div className="p-3 rounded-xl bg-[#0e1017] border border-white/10 space-y-2">
+                  <div className="text-[11px] font-semibold text-white">
+                    Cloud Transmission Consents (Both Default OFF)
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                    <label className="flex items-center gap-2 cursor-pointer text-ivory-muted">
+                      <input
+                        type="checkbox"
+                        checked={remoteTextConsent}
+                        onChange={(e) => handleToggleRemoteTextConsent(e.target.checked)}
+                      />
+                      <span>Allow sanitized text context to cloud provider</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-ivory-muted">
+                      <input
+                        type="checkbox"
+                        checked={remoteVisionConsent}
+                        onChange={(e) => handleToggleRemoteVisionConsent(e.target.checked)}
+                      />
+                      <span>Allow sanitized screenshots remotely</span>
+                    </label>
+                  </div>
+                  {connectionTestStatus && (
+                    <div className="text-[11px] text-emerald-300 pt-1">
+                      {connectionTestStatus}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1564,7 +2231,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                   setConnectModalProviderId(selectedProviderId || 'gemini');
                   setShowConnectModal(true);
                 }}
-                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#e7d9bf] to-[#f4efe6] hover:brightness-105 text-black font-semibold text-xs shadow-sm flex items-center gap-1.5 transition-all"
+                className="px-4 py-2 rounded-xl bg-[var(--accent)] text-[var(--accent-ink)] font-medium text-sm flex items-center gap-2 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Connect Provider</span>
@@ -1749,9 +2416,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                         <div className="absolute right-0 mt-1 bg-[#161a26] border border-white/15 rounded-xl p-1 shadow-2xl z-30 space-y-0.5 text-xs w-48">
                           {(
                             providerOptions.find((p) => p.name === (advancedSettings.defaultProvider || 'Google Gemini'))?.models || [
-                              'Gemini 3.1 Pro',
-                              'Gemini 1.5 Pro',
-                              'Gemini 1.5 Flash',
+                              backendModels.gemini || DEFAULT_PROVIDER_MODELS.gemini,
+                              backendModels.openai || DEFAULT_PROVIDER_MODELS.openai,
+                              backendModels.anthropic || DEFAULT_PROVIDER_MODELS.anthropic,
                             ]
                           ).map((m) => (
                             <button
@@ -1999,7 +2666,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
         </div>
 
         {/* Right Panel */}
-        <div className="w-80 p-5 space-y-5 shrink-0 bg-[#07080a] overflow-y-auto">
+        <div className="settings-summary w-80 p-5 space-y-5 shrink-0 bg-[#07080a] overflow-y-auto">
           {activeCategory === 'privacy' ? (
             /* PRIVACY & SECURITY RIGHT PANEL (Matching Reference) */
             <>
@@ -2490,7 +3157,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                 <div className="p-3.5 rounded-2xl bg-[#11141d] border border-white/[0.06] flex items-center justify-between shadow-card-glow">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-10 h-10 rounded-full border border-gold/40 bg-black/60 flex items-center justify-center shrink-0 shadow-[0_0_10px_rgba(212,175,55,0.2)]">
-                      <div className="w-4 h-4 rounded-full bg-gradient-to-tr from-gold to-ivory-100 shadow-[0_0_6px_#f4efe6]" />
+                      <div className="w-4 h-4 rounded-full bg-[var(--accent)]" />
                     </div>
                     <div className="truncate">
                       <div className="text-xs font-semibold text-white truncate">{settings.userName}</div>
@@ -2638,7 +3305,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
           <div className="w-full max-w-sm bg-[#121622] border border-white/10 rounded-2xl p-5 shadow-2xl relative">
             <h3 className="text-sm font-semibold text-rose-300 mb-2">Reset Agent Settings?</h3>
             <p className="text-xs text-ivory-muted/70 leading-relaxed mb-5">
-              Agent mode, reasoner model selection, automation toggles, and planning parameters will be reverted to default values.
+              Agent mode, voice preferences, reasoner model selection, automation toggles, and planning parameters will be reverted to default values.
             </p>
             <div className="flex items-center justify-end gap-2 text-xs">
               <button
@@ -2651,7 +3318,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                 onClick={() => {
                   setAgentSettings({
                     mode: 'Balanced',
-                    model: 'Gemini 3.1 Pro (Default)',
+                    model: `${backendModels.gemini || DEFAULT_PROVIDER_MODELS.gemini} (Backend default)`,
                     autoSelectTargetTab: true,
                     confirmBeforeActions: false,
                     takeScreenshotsDuringTask: true,
@@ -2659,8 +3326,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                     planningDepth: 'Standard',
                     executionSpeed: 'Normal',
                   });
+                  onVoiceAgentSettingsChange({ ...DEFAULT_VOICE_AGENT_SETTINGS });
+                  const voiceSettingsSaved = persistVoiceAgentSettings(
+                    DEFAULT_VOICE_AGENT_SETTINGS
+                  );
                   setShowResetAgentConfirm(false);
-                  showToast('Agent settings restored to defaults.');
+                  showToast(
+                    voiceSettingsSaved
+                      ? 'Agent settings restored to defaults.'
+                      : 'Agent settings restored, but voice preferences could not be saved.'
+                  );
                 }}
                 className="px-3.5 py-1.5 rounded-xl bg-rose-500 text-white font-medium hover:bg-rose-600 shadow-md"
               >
@@ -2697,17 +3372,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
                     showNotifications: true,
                     agentMode: 'Balanced',
                     screenshotQuality: 'High (1920x1080)',
-                    localStorageUsed: '5.2 GB used',
+                    localStorageUsed: 'Local cache',
                     defaultBrowser: 'Google Chrome',
                     keepDataOnDevice: true,
                     autoDetectPII: true,
                     userName: 'VisionAgent User',
-                    userEmail: 'user@example.com',
+                    userEmail: '',
                   });
                   setShowResetConfirm(false);
                   showToast('General settings restored to defaults.');
                 }}
-                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#e7d9bf] to-[#fbf8f2] text-black font-semibold shadow-md"
+                className="px-4 py-2 rounded-xl bg-[var(--accent)] text-[var(--accent-ink)] font-medium"
               >
                 Reset to Defaults
               </button>
@@ -3007,7 +3682,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClearHistory }) =>
 
       {/* Toast Notification */}
       {notificationToast && (
-        <div className="fixed bottom-6 right-6 bg-[#181d2a] border border-white/20 text-white text-xs px-4 py-2 rounded-xl shadow-2xl flex items-center gap-2 z-50 animate-bounce">
+        <div className="fixed bottom-6 right-6 bg-[#181d2a] border border-white/20 text-white text-xs px-4 py-2 rounded-xl shadow-2xl flex items-center gap-2 z-50">
           <Check className="w-3.5 h-3.5 text-emerald-400" />
           <span>{notificationToast}</span>
         </div>
