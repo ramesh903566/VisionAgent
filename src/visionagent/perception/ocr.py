@@ -55,19 +55,47 @@ def calculate_overlap_ratio(inner: list[int], outer: list[int]) -> float:
 
 
 class VisualPerceiver:
-    """Local visual perception pipeline extracting OCR text and grounding visual targets to DOM elements."""
+    """Local visual perception pipeline extracting OCR text and grounding visual targets."""
 
-    def __init__(self, ocr_engine: Any = None):
+    def __init__(self, ocr_engine: Any = None, *, ocr_backend: str = "auto"):
         self._ocr_engine = ocr_engine
+        self.ocr_backend = ocr_backend
+        self.active_ocr_backend: str = "none"
 
     def _get_engine(self) -> Any:
-        if self._ocr_engine is None:
-            try:
-                from rapidocr_onnxruntime import RapidOCR
+        if self._ocr_engine is not None:
+            if self._ocr_engine is not False and self.active_ocr_backend == "none":
+                self.active_ocr_backend = "custom"
+            return self._ocr_engine
 
-                self._ocr_engine = RapidOCR()
+        if self.ocr_backend == "easyocr":
+            try:
+                import easyocr
+
+                self._ocr_engine = easyocr.Reader(["en"], gpu=False, verbose=False)
+                self.active_ocr_backend = "easyocr"
+                return self._ocr_engine
             except (ImportError, RuntimeError, OSError) as exc:
-                logger.warning("failed_to_initialize_rapidocr", extra={"error": str(exc)})
+                logger.warning("failed_to_initialize_easyocr", extra={"error": str(exc)})
+                self._ocr_engine = False
+                return self._ocr_engine
+
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+
+            self._ocr_engine = RapidOCR()
+            self.active_ocr_backend = "rapidocr"
+        except (ImportError, RuntimeError, OSError) as exc:
+            logger.warning("failed_to_initialize_rapidocr", extra={"error": str(exc)})
+            if self.ocr_backend == "auto":
+                try:
+                    import easyocr
+
+                    self._ocr_engine = easyocr.Reader(["en"], gpu=False, verbose=False)
+                    self.active_ocr_backend = "easyocr"
+                except (ImportError, RuntimeError, OSError):
+                    self._ocr_engine = False
+            else:
                 self._ocr_engine = False
         return self._ocr_engine
 
@@ -97,7 +125,11 @@ class VisualPerceiver:
             return []
 
         try:
-            results, _ = engine(img_np)
+            if self.active_ocr_backend == "easyocr" and hasattr(engine, "readtext"):
+                results = engine.readtext(img_np)
+            else:
+                raw_out = engine(img_np)
+                results = raw_out[0] if isinstance(raw_out, tuple) else raw_out
         except (RuntimeError, ValueError, OSError) as exc:
             logger.warning("ocr_execution_failed", extra={"error": str(exc)})
             return []
@@ -169,9 +201,12 @@ class VisualPerceiver:
                 elem_box = elem.bounds  # [x, y, w, h]
                 assert elem_box is not None
 
-                # Compute IoU and containment
+                # Compute IoU and containment (prefer tightest bounding element over huge containers)
                 iou = calculate_iou(region.box, elem_box)
                 containment = calculate_overlap_ratio(region.box, elem_box)
+                reg_area = max(1, region.box[2] * region.box[3])
+                el_area = max(1, elem_box[2] * elem_box[3])
+                size_penalty = 0.35 if el_area > reg_area * 12 else 0.0
 
                 # Text similarity bonus
                 text_match = bool(
@@ -182,7 +217,7 @@ class VisualPerceiver:
                     )
                 )
 
-                score = max(iou * 1.5, containment)
+                score = max(iou * 1.5, containment * 0.55 + iou) - size_penalty
                 if text_match:
                     score += 0.4
 
@@ -211,3 +246,34 @@ class VisualPerceiver:
             y2 = max(0, min(h, y + bh))
             masked[y1:y2, x1:x2] = 0
         return masked
+
+    def perceive_screenshot(
+        self,
+        image_input: bytes | str | np.ndarray,
+        *,
+        detector: Any = None,
+        dom_elements: list[SanitizedElement] | None = None,
+    ) -> tuple[list[SanitizedElement], list[OCRRegion], list[Any]]:
+        """Run screenshot-first local perception: UI detection + OCR + visual/DOM fusion."""
+        from visionagent.perception.detector import UIDetector
+        from visionagent.perception.fusion import PerceptionFusion
+
+        img_np: np.ndarray | None = None
+        if isinstance(image_input, str):
+            raw_bytes = base64.b64decode(image_input)
+            img_np = np.array(Image.open(io.BytesIO(raw_bytes)).convert("RGB"))
+        elif isinstance(image_input, bytes):
+            img_np = np.array(Image.open(io.BytesIO(image_input)).convert("RGB"))
+        elif isinstance(image_input, np.ndarray):
+            img_np = image_input
+
+        if img_np is None or img_np.size == 0:
+            return list(dom_elements or []), [], []
+
+        ui_detector = detector or UIDetector()
+        ui_boxes = ui_detector.detect(img_np)
+        ocr_regions = self.extract_ocr_regions(img_np)
+        fused_elements, grounded_ocr = PerceptionFusion(self).fuse(
+            dom_elements or [], ocr_regions, ui_boxes
+        )
+        return fused_elements, grounded_ocr, ui_boxes

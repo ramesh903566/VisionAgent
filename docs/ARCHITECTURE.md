@@ -58,6 +58,9 @@ Only sanitized context may cross this boundary.
 ## 3. Perception Architecture
 Screenshot-based vision is the primary runtime perception mechanism. Local DOM metadata is auxiliary and may improve semantic/sensitivity detection. Raw DOM and sensitive values do not leave the device.
 
+- **Python Closed-Loop Runner (`src/visionagent/runner.py`)**: Captures Playwright viewport screenshots, runs `UIDetector` (YOLOv8n + OpenCV contour NMS) and `VisualPerceiver` (RapidOCR ONNXRuntime), fuses visual boxes with optional auxiliary DOM hints (`PerceptionFusion`), masks OCR-visible PII + sensitive bounds with `ScreenshotRedactor` and re-runs OCR + `IndependentLeakScanner` leakage gate, executes via `PlaywrightActionExecutor`, and verifies post-action state via `PythonActionVerifier` (comparing post-action screenshots, OCR text diffs, and page state).
+- **Extension + Loopback Local Perception (`POST /v1/perceive/local`)**: When the Chrome extension captures a real viewport screenshot (`chrome.tabs.captureVisibleTab`), it invokes the local loopback `/v1/perceive/local` endpoint to run visual UI detection, OCR, visual-to-DOM grounding, and local OCR PII redaction + leakage verification. The redacted screenshot is forwarded to remote reasoning ONLY when explicit `remoteVisionConsent` (`allow_remote_screenshots`) is enabled and the leakage gate passes; otherwise the screenshot is withheld locally and only sanitized context proceeds.
+
 ## 4. Privacy Architecture
 
 ```text

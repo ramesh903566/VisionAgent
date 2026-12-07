@@ -2,6 +2,8 @@
 
 from fastapi.testclient import TestClient
 
+from visionagent_api.privacy.local_privacy_engine import LocalPrivacyEngine
+
 
 class TestApiEndpoints:
     """Test API route behaviors and HTTP response codes."""
@@ -31,6 +33,43 @@ class TestApiEndpoints:
         assert data["configured_models"]["anthropic"] == "claude-sonnet-5-5"
         assert data["configured_models"]["ollama"] == "llama3.2-vision"
         assert data["configured_providers"]["rule"] is True
+
+    def test_ollama_test_uses_provided_loopback_endpoint(self, client: TestClient, monkeypatch):
+        async def fake_check_health(self):
+            return {
+                "available": True,
+                "model_available": True,
+                "model": "llama3.2-vision",
+                "available_models": ["llama3.2-vision:latest"],
+                "error": None,
+            }
+
+        monkeypatch.setattr(LocalPrivacyEngine, "check_health", fake_check_health)
+        response = client.post(
+            "/v1/models/test",
+            json={
+                "provider": "ollama",
+                "model": "llama3.2-vision",
+                "base_url": "http://localhost:11435",
+            },
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["connected"] is True
+        assert data["details"]["available_models"] == ["llama3.2-vision:latest"]
+
+    def test_ollama_test_rejects_non_loopback_endpoint(self, client: TestClient):
+        response = client.post(
+            "/v1/models/test",
+            json={
+                "provider": "ollama",
+                "model": "llama3.2-vision",
+                "base_url": "https://example.com",
+            },
+        )
+
+        assert response.status_code == 422
 
     def test_reasoning_endpoint_valid_request(self, client: TestClient):
         payload = {

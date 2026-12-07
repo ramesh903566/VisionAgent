@@ -1,33 +1,55 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { ChatCenter } from './components/ChatCenter';
+import { VoiceAgentView } from './components/VoiceAgentView';
 import { RightPanel } from './components/RightPanel';
 import { HistoryView } from './components/HistoryView';
 import { TabsView } from './components/TabsView';
 import { SettingsView } from './components/SettingsView';
 import { readThemeMode } from '@/shared/theme';
+import { readGeneralSettings } from '@/shared/general-settings';
+import { speakAgentResponse } from './voice-agent';
 import {
   ActionProposal,
+  ActiveLlmInfo,
   AgentPipelineStage,
+  AgentSettings,
   AgentStatus,
   BackendStatus,
   ChatMessage,
   HistoryTaskItem,
   NavigationTab,
   PinnedTab,
+  SettingsCategory,
   TargetTab,
   TaskExecutionResult,
   TaskSubmissionOptions,
   ExecutionResult,
   OrchestrationProgressEvent,
   OrchestratorSession,
+  PrivacySecuritySettings,
   ThemeMode,
+  UserSettings,
   VoiceAgentSettings,
+  WorkspaceMode,
 } from '@/shared/types';
+import { persistVoiceAgentSettings, readVoiceAgentSettings } from '@/shared/voice-agent-settings';
+import { readAgentSettings } from '@/shared/agent-settings';
+import { recordPipelineTiming } from '@/shared/debug-logs';
+import {
+  persistRuntimeMode,
+  readPowerUserSettings,
+  readRuntimeMode,
+  RuntimeMode,
+} from '@/shared/power-user-settings';
+import {
+  PRIVACY_SETTINGS_UPDATED_EVENT,
+  readPrivacySettings,
+} from '@/shared/privacy-settings';
+import { TokenVault } from '@/shared/privacy-pipeline';
 import { BackendClient } from '@/shared/backend-client';
-import { STORAGE_KEYS } from '@/shared/constants';
-import { readVoiceAgentSettings } from '@/shared/voice-agent-settings';
-import { ShieldCheck, X } from 'lucide-react';
+import { DEFAULT_PROVIDER_MODELS, STORAGE_KEYS } from '@/shared/constants';
+import { ArrowLeft, Menu, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 
 function sanitizeHistoryText(input: string): string {
   return input
@@ -58,9 +80,45 @@ function generateUuid(): string {
   });
 }
 
+const LAST_CHAT_SESSION_KEY = 'visionagent_last_chat_session';
+
+function readInitialChatSession(startup: string): { title: string; messages: ChatMessage[] } {
+  if (startup !== 'Resume last session' && startup !== 'Open last session') {
+    return { title: 'New Chat', messages: [] };
+  }
+  try {
+    const raw = localStorage.getItem(LAST_CHAT_SESSION_KEY);
+    if (!raw) return { title: 'New Chat', messages: [] };
+    const parsed = JSON.parse(raw) as { title?: unknown; messages?: unknown };
+    return {
+      title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : 'New Chat',
+      messages: Array.isArray(parsed.messages) ? (parsed.messages as ChatMessage[]) : [],
+    };
+  } catch {
+    return { title: 'New Chat', messages: [] };
+  }
+}
+
 export const App: React.FC = () => {
+  const [generalSettings, setGeneralSettings] = useState<UserSettings>(readGeneralSettings);
+  const [initialChatSession] = useState(() => readInitialChatSession(generalSettings.startup));
   const [activeNav, setActiveNav] = useState<NavigationTab>('chat');
-  const [chatTitle, setChatTitle] = useState('New Chat');
+  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory | undefined>(undefined);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() =>
+    generalSettings.startup === 'Open directly in Voice Live mode' ||
+    generalSettings.defaultInteractionMode === 'voice'
+      ? 'voice'
+      : 'chat'
+  );
+  const [activeLlm, setActiveLlm] = useState<ActiveLlmInfo>({
+    provider: 'offline',
+    model: '',
+    connected: false,
+    connectedProviders: [],
+  });
+  const [chatTitle, setChatTitle] = useState(initialChatSession.title);
   const [status, setStatus] = useState<AgentStatus>('Ready');
   const [themeMode, setThemeMode] = useState<ThemeMode>(readThemeMode);
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>(() =>
@@ -69,10 +127,26 @@ export const App: React.FC = () => {
       ? 'light'
       : 'dark'
   );
-  const [currentStage, setCurrentStage] = useState<AgentPipelineStage | undefined>(undefined);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [currentStage, setCurrentStageState] = useState<AgentPipelineStage | undefined>(undefined);
+  const pipelineStageRef = useRef<{ stage: AgentPipelineStage; startedAt: number } | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>(initialChatSession.messages);
+  const lastAutoReadChatMessageIdRef = useRef<string | null>(
+    [...initialChatSession.messages].reverse().find((m) => m.sender === 'agent')?.id ?? null
+  );
+  const setCurrentStage = (stage: AgentPipelineStage | undefined) => {
+    const now = Date.now();
+    if (pipelineStageRef.current) {
+      recordPipelineTiming(
+        pipelineStageRef.current.stage,
+        now - pipelineStageRef.current.startedAt
+      );
+    }
+    pipelineStageRef.current = stage ? { stage, startedAt: now } : null;
+    setCurrentStageState(stage);
+  };
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
-  const [useLiveBackend, setUseLiveBackend] = useState<boolean>(true);
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(readRuntimeMode);
+  const useLiveBackend = runtimeMode !== 'mock_mode';
   const [multiStepMode, setMultiStepMode] = useState<boolean>(true);
   const [activeSession, setActiveSession] = useState<OrchestratorSession | null>(null);
   const [historyItems, setHistoryItems] = useState<HistoryTaskItem[]>(() => {
@@ -87,6 +161,26 @@ export const App: React.FC = () => {
   const [remoteVisionConsent, setRemoteVisionConsent] = useState<boolean>(false);
   const [voiceAgentSettings, setVoiceAgentSettings] =
     useState<VoiceAgentSettings>(readVoiceAgentSettings);
+  const [privacySettings, setPrivacySettings] =
+    useState<PrivacySecuritySettings>(readPrivacySettings);
+
+  useEffect(() => {
+    const handlePrivacyUpdate = (event: Event) => {
+      const custom = event as CustomEvent<PrivacySecuritySettings>;
+      if (custom.detail) {
+        setPrivacySettings(custom.detail);
+      } else {
+        setPrivacySettings(readPrivacySettings());
+      }
+    };
+    window.addEventListener(PRIVACY_SETTINGS_UPDATED_EVENT, handlePrivacyUpdate);
+    return () => window.removeEventListener(PRIVACY_SETTINGS_UPDATED_EVENT, handlePrivacyUpdate);
+  }, []);
+  const [agentSettings, setAgentSettings] = useState<AgentSettings>(readAgentSettings);
+
+  useEffect(() => {
+    persistRuntimeMode(runtimeMode);
+  }, [runtimeMode]);
 
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
@@ -191,65 +285,81 @@ export const App: React.FC = () => {
     error: 'Checking backend status...',
   });
 
-  // Pinned tabs matching the reference image exactly
-  const [pinnedTabs, setPinnedTabs] = useState<PinnedTab[]>([
-    {
-      id: 'tab-gh',
-      title: 'GitHub',
-      url: 'github.com',
-      iconType: 'github',
-      isActive: true,
-    },
-    {
-      id: 'tab-yt',
-      title: 'YouTube',
-      url: 'youtube.com',
-      iconType: 'youtube',
-      isActive: false,
-    },
-    {
-      id: 'tab-univ',
-      title: 'College Portal',
-      url: 'university.edu',
-      iconType: 'portal',
-      isActive: false,
-    },
-    {
-      id: 'tab-custom',
-      title: 'Custom Site',
-      url: 'example.com',
-      iconType: 'globe',
-      isActive: false,
-    },
-  ]);
+  const [pinnedTabs, setPinnedTabs] = useState<PinnedTab[]>([]);
+  const [targetTabs, setTargetTabs] = useState<TargetTab[]>([]);
+  const [selectedTabId, setSelectedTabId] = useState<number | string | null>(null);
+  const [selectedContextTabIds, setSelectedContextTabIds] = useState<Array<number | string>>([]);
+  const extensionTabsAvailable =
+    typeof chrome !== 'undefined' &&
+    typeof chrome.runtime?.sendMessage === 'function' &&
+    typeof chrome.tabs?.query === 'function';
 
-  // Target tabs (chrome.tabs fallback to realistic browser tabs)
-  const [targetTabs, setTargetTabs] = useState<TargetTab[]>([
-    {
-      id: 1,
-      title: 'GitHub - Issues & Pull Requests',
-      url: 'https://github.com/issues',
-      isLocked: false,
-    },
-    {
-      id: 2,
-      title: 'National Scholarship Portal - Application',
-      url: 'https://scholarships.gov.in/apply',
-      isLocked: false,
-    },
-    {
-      id: 3,
-      title: 'Flipkart - Electronics & Laptops',
-      url: 'https://flipkart.com/laptops',
-      isLocked: false,
-    },
-  ]);
+  const handleChatWithSelectedTabs = useCallback((tabIds: Array<number | string>) => {
+    if (tabIds.length === 0) return;
+    setSelectedContextTabIds(tabIds);
+    setSelectedTabId(tabIds[0]);
+    setWorkspaceMode('chat');
+    setActiveNav('chat');
+  }, []);
 
-  const [selectedTabId, setSelectedTabId] = useState<number | string | null>(1);
+  const syncActiveLlmFromBackend = useCallback(async () => {
+    try {
+      const client = new BackendClient();
+      const [cfgRes, healthRes] = await Promise.all([
+        client.getModelConfig(),
+        client.getModelsHealth(),
+      ]);
+      if (!cfgRes.ok) return;
+
+      const cfg = cfgRes.data;
+      const prefs = cfg.preferences;
+      const cloudCreds = cfg.cloud_credentials_configured || {};
+      const ollamaReady = Boolean(healthRes.ok && healthRes.data.local_privacy_engine.available);
+      const connectedList: string[] = [];
+      if (ollamaReady) connectedList.push('ollama');
+      if (cloudCreds.gemini) connectedList.push('gemini');
+      if (cloudCreds.openai) connectedList.push('openai');
+      if (cloudCreds.anthropic) connectedList.push('anthropic');
+
+      let provider = 'ollama';
+      let model =
+        prefs.local_privacy_model || cfg.configured_models?.ollama || DEFAULT_PROVIDER_MODELS.ollama;
+      let connected = ollamaReady;
+
+      if (
+        prefs.operating_mode !== 'local_only' &&
+        (prefs.cloud_provider === 'gemini' ||
+          prefs.cloud_provider === 'openai' ||
+          prefs.cloud_provider === 'anthropic')
+      ) {
+        provider = prefs.cloud_provider;
+        model =
+          prefs.cloud_model ||
+          cfg.configured_models?.[prefs.cloud_provider] ||
+          DEFAULT_PROVIDER_MODELS[prefs.cloud_provider];
+        connected = Boolean(cloudCreds[prefs.cloud_provider]);
+      }
+
+      setActiveLlm({
+        provider,
+        model,
+        connected,
+        operatingMode: prefs.operating_mode,
+        connectedProviders: connectedList,
+      });
+    } catch {
+      // ignore if backend is offline
+    }
+  }, []);
 
   // Poll or check backend health
   const checkHealth = useCallback(async () => {
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+    if (
+      typeof chrome !== 'undefined' &&
+      chrome.runtime &&
+      chrome.runtime.sendMessage &&
+      selectedTabId !== null
+    ) {
       try {
         chrome.runtime.sendMessage({ type: 'CHECK_BACKEND_HEALTH' }, (response) => {
           if (chrome.runtime.lastError || !response) {
@@ -264,6 +374,7 @@ export const App: React.FC = () => {
               serviceVersion: response.data.version,
               lastChecked: new Date().toLocaleTimeString(),
             });
+            void syncActiveLlmFromBackend();
           } else {
             setBackendStatus({
               available: false,
@@ -280,13 +391,16 @@ export const App: React.FC = () => {
       }
     }
     await checkDirectHealth();
-  }, []);
+  }, [syncActiveLlmFromBackend]);
 
   const checkDirectHealth = async () => {
     try {
       const client = new BackendClient();
       const st = await client.getStatus();
       setBackendStatus(st);
+      if (st.available) {
+        await syncActiveLlmFromBackend();
+      }
     } catch {
       setBackendStatus({
         available: false,
@@ -319,30 +433,125 @@ export const App: React.FC = () => {
       themeMode === 'system' ? systemTheme : themeMode;
   }, [themeMode, systemTheme]);
 
-  // Detect real Chrome tabs if running inside Chromium extension
   useEffect(() => {
-    if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
-      chrome.tabs.query({}, (tabs) => {
-        if (tabs && tabs.length > 0) {
-          const loadedTabs: TargetTab[] = tabs
-            .filter((t) => t.id !== undefined && t.title)
-            .map((t) => ({
-              id: t.id!,
-              title: t.title || 'Untitled Tab',
-              url: t.url || '',
-              favicon: t.favIconUrl,
-              isLocked: false,
-            }));
-          if (loadedTabs.length > 0) {
-            setTargetTabs(loadedTabs);
-            setSelectedTabId(loadedTabs[0].id);
-          }
-        }
+    try {
+      localStorage.setItem(
+        LAST_CHAT_SESSION_KEY,
+        JSON.stringify({ title: chatTitle, messages: messages.slice(-30) })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [chatTitle, messages]);
+
+  useEffect(() => {
+    const latestAgentMessage = [...messages].reverse().find((m) => m.sender === 'agent');
+    if (!latestAgentMessage || latestAgentMessage.id === lastAutoReadChatMessageIdRef.current) {
+      return;
+    }
+    lastAutoReadChatMessageIdRef.current = latestAgentMessage.id;
+
+    if (workspaceMode === 'chat' && generalSettings.autoReadChatResponses) {
+      speakAgentResponse(latestAgentMessage.text, voiceAgentSettings.language, {
+        voice: generalSettings.agentVoice,
       });
     }
+  }, [
+    messages,
+    workspaceMode,
+    generalSettings.autoReadChatResponses,
+    generalSettings.agentVoice,
+    voiceAgentSettings.language,
+  ]);
+
+  // Keep the task target and navigation list in sync with real browser tabs only.
+  useEffect(() => {
+    if (typeof chrome === 'undefined' || typeof chrome.tabs === 'undefined') {
+      setPinnedTabs([]);
+      setTargetTabs([]);
+      setSelectedTabId(null);
+      return;
+    }
+
+    const syncChromeTabs = () => {
+      chrome.tabs.query({}, (tabs) => {
+        if (chrome.runtime?.lastError || !tabs) {
+          setPinnedTabs([]);
+          setTargetTabs([]);
+          setSelectedTabId(null);
+          return;
+        }
+
+        const availableTabs = tabs.filter(
+          (tab): tab is chrome.tabs.Tab & { id: number } =>
+            tab.id !== undefined && Boolean(tab.title)
+        );
+        const loadedTabs: TargetTab[] = availableTabs.map((tab) => ({
+          id: tab.id,
+          title: tab.title || 'Untitled Tab',
+          url: tab.url || '',
+          favicon: tab.favIconUrl,
+          isLocked: false,
+        }));
+        const activeTab = availableTabs.find((tab) => tab.active);
+
+        setTargetTabs((prev) =>
+          loadedTabs.map((tab) => ({
+            ...tab,
+            isLocked: prev.find((existing) => existing.id === tab.id)?.isLocked ?? false,
+          }))
+        );
+        setPinnedTabs(
+          availableTabs.map((tab) => {
+            let hostname = '';
+            try {
+              hostname = new URL(tab.url || '').hostname.replace(/^www\./, '');
+            } catch {
+              hostname = '';
+            }
+            return {
+              id: String(tab.id),
+              title: tab.title || 'Untitled Tab',
+              url: hostname || tab.url || 'Browser tab',
+              iconType: hostname.includes('github.com')
+                ? 'github'
+                : hostname.includes('youtube.com')
+                  ? 'youtube'
+                  : 'globe',
+              isActive: tab.active === true,
+            };
+          })
+        );
+        setSelectedTabId(activeTab?.id ?? null);
+      });
+    };
+
+    syncChromeTabs();
+    chrome.tabs.onCreated?.addListener(syncChromeTabs);
+    chrome.tabs.onRemoved?.addListener(syncChromeTabs);
+    chrome.tabs.onUpdated?.addListener(syncChromeTabs);
+    chrome.tabs.onActivated?.addListener(syncChromeTabs);
+
+    return () => {
+      chrome.tabs.onCreated?.removeListener(syncChromeTabs);
+      chrome.tabs.onRemoved?.removeListener(syncChromeTabs);
+      chrome.tabs.onUpdated?.removeListener(syncChromeTabs);
+      chrome.tabs.onActivated?.removeListener(syncChromeTabs);
+    };
   }, []);
 
   const handleSelectPinnedTab = (tabId: string) => {
+    const selectedTab = targetTabs.find((tab) => String(tab.id) === tabId);
+    if (selectedTab) {
+      setSelectedTabId(selectedTab.id);
+      if (
+        typeof chrome !== 'undefined' &&
+        typeof chrome.tabs !== 'undefined' &&
+        typeof selectedTab.id === 'number'
+      ) {
+        chrome.tabs.update(selectedTab.id, { active: true });
+      }
+    }
     setPinnedTabs((prev) =>
       prev.map((t) => ({
         ...t,
@@ -358,7 +567,18 @@ export const App: React.FC = () => {
   ): Promise<TaskExecutionResult> => {
     const taskId = generateUuid();
     const conversationId = generateUuid();
-    const targetTabId = tabId ?? selectedTabId ?? 1;
+    const targetTabId = tabId ?? selectedTabId;
+
+    if (targetTabId === null || targetTabId === undefined) {
+      return Promise.resolve({
+        success: false,
+        taskId,
+        stage: 'SEE',
+        message: 'Select a browser tab before sending a task.',
+        executionStatus: 'FAILED',
+        error: 'NO_ACTIVE_TAB',
+      });
+    }
 
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
       return Promise.resolve({
@@ -380,8 +600,10 @@ export const App: React.FC = () => {
             taskId,
             targetTabId,
             task: text,
-            includeScreenshot: remoteVisionConsent,
+            includeScreenshot:
+              remoteVisionConsent && agentSettings.perceptionMode === 'hybrid_vision',
             autoExecute: options.autoExecute,
+            agentSettings,
           },
         },
         (response: TaskExecutionResult) => {
@@ -408,7 +630,7 @@ export const App: React.FC = () => {
     text: string,
     options: TaskSubmissionOptions = {}
   ) => {
-    if (status !== 'Ready' || !text.trim()) return;
+    if ((!options.force && status !== 'Ready') || !text.trim()) return;
 
     const userMsg: ChatMessage = {
       id: Date.now().toString(),
@@ -438,11 +660,62 @@ export const App: React.FC = () => {
       return;
     }
 
+    if (useLiveBackend && selectedTabId === null) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-no-active-tab`,
+          sender: 'agent',
+          text: extensionTabsAvailable
+            ? 'Select a browser tab in Tabs before sending a task. Your request was not sent.'
+            : 'Preview mode is not connected to a browser tab. Open VisionAgent in Chrome to run this task.',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          stage: 'SEE',
+          executionStatus: 'FAILED',
+          error: 'NO_ACTIVE_TAB',
+        },
+      ]);
+      return;
+    }
+
     // Lock the selected target tab during execution
     if (selectedTabId) {
       setTargetTabs((prev) =>
         prev.map((t) => (t.id === selectedTabId ? { ...t, isLocked: true } : t))
       );
+    }
+
+    const activeContextTabs =
+      selectedContextTabIds.length > 1
+        ? targetTabs.filter((t) => selectedContextTabIds.includes(t.id))
+        : [];
+    const persistentInstructions = readPowerUserSettings().customSystemPrompt.trim();
+    const taskText = persistentInstructions
+      ? `${text}\n\n[Persistent user instructions]\n${persistentInstructions}`
+      : text;
+    const taskPromptWithTabContext =
+      activeContextTabs.length > 1
+        ? `${taskText}\n\n[Selected browser tabs context: ${activeContextTabs
+            .map((t) => `${t.title} (${sanitizeHistoryUrl(t.url)})`)
+            .join('; ')}]`
+        : taskText;
+
+    if (
+      runtimeMode === 'rule_engine' &&
+      !backendStatus?.provider?.toLowerCase().includes('rule')
+    ) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: (Date.now() + 1).toString(),
+          sender: 'agent',
+          text: 'Rule Engine mode is selected, but the backend is not reporting a Rule Engine provider. Configure the backend provider, then try again.',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          executionStatus: 'FAILED',
+          error: 'RULE_ENGINE_UNAVAILABLE',
+        },
+      ]);
+      return;
     }
 
     if (!useLiveBackend) {
@@ -503,12 +776,13 @@ export const App: React.FC = () => {
 
     if (
       shouldRunMultiStep &&
+      selectedTabId !== null &&
       typeof chrome !== 'undefined' &&
       chrome.runtime?.sendMessage
     ) {
       const taskId = generateUuid();
       const conversationId = generateUuid();
-      const targetTabId = selectedTabId ?? 1;
+      const targetTabId = selectedTabId;
 
       setStatus('Reasoning');
       setCurrentStage('REASON');
@@ -522,9 +796,14 @@ export const App: React.FC = () => {
                 conversationId,
                 taskId,
                 targetTabId,
-                goal: text,
-                limits: options.limits,
+                goal: taskPromptWithTabContext,
+                limits: {
+                  maxIterations: agentSettings.maxStepsPerTask,
+                  maxActions: agentSettings.maxStepsPerTask,
+                  ...(options.limits || {}),
+                },
                 autoExecute: true,
+                agentSettings,
               },
             },
             (response) => {
@@ -590,7 +869,6 @@ export const App: React.FC = () => {
         recordSanitizedTaskHistory({
           id: s.taskId,
           goal: s.goal,
-          summary: summaryText,
           status:
             s.status === 'COMPLETED'
               ? 'Completed'
@@ -598,7 +876,6 @@ export const App: React.FC = () => {
                 ? 'Paused'
                 : 'Failed',
           tabId: s.targetTabId,
-          durationMs: Date.now() - s.startTime,
         });
       } else {
         setMessages((prev) => [
@@ -630,7 +907,11 @@ export const App: React.FC = () => {
     setStatus('Reasoning');
     setCurrentStage('REASON');
 
-    const result = await executeTaskViaExtension(text, selectedTabId ?? 1, options);
+    const result = await executeTaskViaExtension(
+      taskPromptWithTabContext,
+      selectedTabId ?? undefined,
+      options
+    );
 
     // Advance to ACT stage
     setStatus('Acting');
@@ -641,14 +922,26 @@ export const App: React.FC = () => {
     setStatus('Ready');
     setCurrentStage(undefined);
 
-    // Unlock tab
+    // Unlock tab and store grounded element count if reported
+    const groundedCount =
+      typeof result.details?.elementsCount === 'number'
+        ? result.details.elementsCount
+        : undefined;
     if (selectedTabId) {
       setTargetTabs((prev) =>
-        prev.map((t) => (t.id === selectedTabId ? { ...t, isLocked: false } : t))
+        prev.map((t) =>
+          t.id === selectedTabId
+            ? {
+                ...t,
+                isLocked: false,
+                ...(groundedCount !== undefined ? { elementCount: groundedCount } : {}),
+              }
+            : t
+        )
       );
     }
 
-    if (result.success && result.actionProposal) {
+    if (result.success && result.actionProposal && selectedTabId !== null) {
       const isVerified = result.details?.verified === true;
       const isFailedVerification = result.executionStatus === 'VERIFICATION_FAILED';
       const agentReply: ChatMessage = {
@@ -680,16 +973,13 @@ export const App: React.FC = () => {
       recordSanitizedTaskHistory({
         id: result.taskId,
         goal: text,
-        summary: agentReply.text,
         status:
           result.executionStatus === 'AWAITING_CONFIRMATION'
             ? 'Paused'
             : result.success
               ? 'Completed'
               : 'Failed',
-        tabId: selectedTabId ?? 1,
-        piiRedacted: agentReply.piiRedacted,
-        elementsCount: agentReply.elementsFound,
+        tabId: selectedTabId,
       });
     } else {
       const agentReply: ChatMessage = {
@@ -714,13 +1004,18 @@ export const App: React.FC = () => {
       )
     );
 
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+    if (
+      typeof chrome !== 'undefined' &&
+      chrome.runtime &&
+      chrome.runtime.sendMessage &&
+      selectedTabId !== null
+    ) {
       chrome.runtime.sendMessage(
         {
           type: 'RECOVER_ACTION',
           payload: {
             failedAction: proposal,
-            tabId: selectedTabId ?? 1,
+            tabId: selectedTabId,
           },
         },
         (res?: { success: boolean; proposal?: ActionProposal; error?: string }) => {
@@ -775,13 +1070,18 @@ export const App: React.FC = () => {
       )
     );
 
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+    if (
+      typeof chrome !== 'undefined' &&
+      chrome.runtime &&
+      chrome.runtime.sendMessage &&
+      selectedTabId !== null
+    ) {
       chrome.runtime.sendMessage(
         {
           type: 'CONFIRM_ACTION',
           payload: {
             actionId: proposal.action_id,
-            tabId: selectedTabId ?? 1,
+            tabId: selectedTabId,
           },
         },
         (res?: ExecutionResult) => {
@@ -819,12 +1119,17 @@ export const App: React.FC = () => {
   };
 
   const handleCancelAction = async (messageId: string, proposal: ActionProposal) => {
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+    if (
+      typeof chrome !== 'undefined' &&
+      chrome.runtime &&
+      chrome.runtime.sendMessage &&
+      selectedTabId !== null
+    ) {
       chrome.runtime.sendMessage({
         type: 'CANCEL_ACTION',
         payload: {
           actionId: proposal.action_id,
-          tabId: selectedTabId ?? 1,
+          tabId: selectedTabId,
         },
       });
     }
@@ -871,12 +1176,10 @@ export const App: React.FC = () => {
     if (
       typeof chrome === 'undefined' ||
       !chrome.runtime?.sendMessage ||
+      typeof chrome.tabs === 'undefined' ||
+      selectedTabId === null ||
       typeof selectedTabId !== 'number'
     ) {
-      addCaptureMessage(
-        'Screenshot capture requires the VisionAgent Chrome extension and a selected browser tab.',
-        false
-      );
       return;
     }
 
@@ -954,6 +1257,24 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    const isActive =
+      activeSession &&
+      activeSession.status !== 'COMPLETED' &&
+      activeSession.status !== 'FAILED' &&
+      activeSession.status !== 'CANCELLED';
+    if (!isActive || !activeSession) return;
+
+    const stopOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        handleCancelOrchestration(activeSession.taskId);
+      }
+    };
+    window.addEventListener('keydown', stopOnEscape);
+    return () => window.removeEventListener('keydown', stopOnEscape);
+  }, [activeSession]);
+
   const persistHistory = useCallback((next: HistoryTaskItem[]) => {
     setHistoryItems(next);
     try {
@@ -970,64 +1291,24 @@ export const App: React.FC = () => {
     (entry: {
       id: string;
       goal: string;
-      summary: string;
       status: 'Completed' | 'Failed' | 'Paused';
       tabId: number | string;
-      durationMs?: number;
-      piiRedacted?: number;
-      elementsCount?: number;
     }) => {
       const targetTab = targetTabs.find((t) => t.id === entry.tabId);
       const safeGoal = sanitizeHistoryText(entry.goal);
-      const safeSummary = sanitizeHistoryText(entry.summary);
       const safeUrl = targetTab?.url
         ? sanitizeHistoryUrl(targetTab.url)
         : `tab://${entry.tabId}`;
-      const siteType: HistoryTaskItem['siteType'] = safeUrl.includes('github.com')
-        ? 'github'
-        : safeUrl.includes('youtube.com')
-          ? 'youtube'
-          : safeUrl.includes('.edu')
-            ? 'portal'
-            : safeUrl.includes('doc')
-              ? 'doc'
-              : 'globe';
+      const timestamp = Date.now();
       const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      const elapsedSec = entry.durationMs ? `${Math.max(1, Math.round(entry.durationMs / 1000))}s` : '1s';
 
       const newItem: HistoryTaskItem = {
         id: entry.id,
         title: safeGoal.slice(0, 60) + (safeGoal.length > 60 ? '...' : ''),
         url: safeUrl,
-        siteType,
         status: entry.status,
+        timestamp,
         time: nowTime,
-        dateGroup: 'Today',
-        fullTimestamp: `Today, ${nowTime}`,
-        summary: safeSummary,
-        metrics: {
-          issuesFound: entry.elementsCount ?? 0,
-          highSeverity: entry.status === 'Failed' ? 1 : 0,
-          completionTime: elapsedSec,
-          taskSuccess: entry.status === 'Completed' ? '100%' : entry.status,
-          piiRedacted: entry.piiRedacted ?? 0,
-        },
-        keyResults: [
-          {
-            id: `${entry.id}-res`,
-            title: safeSummary.slice(0, 120),
-            tags: [entry.status.toLowerCase()],
-            severity: entry.status === 'Failed' ? 'High' : 'Low',
-          },
-        ],
-        targetTab: {
-          title: targetTab?.title || `Tab #${entry.tabId}`,
-          url: safeUrl,
-        },
-        conversationSnippets: [
-          { role: 'user', text: safeGoal, time: nowTime },
-          { role: 'agent', text: safeSummary, time: nowTime },
-        ],
       };
 
       setHistoryItems((prev) => {
@@ -1053,100 +1334,206 @@ export const App: React.FC = () => {
     setChatTitle('New Chat');
     setStatus('Ready');
     setCurrentStage(undefined);
+    try {
+      localStorage.removeItem(LAST_CHAT_SESSION_KEY);
+    } catch {
+      // ignore
+    }
   };
 
   const handleClearAllHistory = () => {
     persistHistory([]);
     handleResetChat();
+    TokenVault.getInstance().clear();
+    if (typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined') {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
   };
 
   return (
     <div className="app-shell flex h-screen w-screen overflow-hidden bg-obsidian-950 font-sans text-ivory-100 antialiased">
-      {/* 1. Left Sidebar */}
+      {/* 1. Collapsible Left Session & Navigation Drawer */}
       <Sidebar
+        isOpen={leftDrawerOpen}
+        onClose={() => setLeftDrawerOpen(false)}
         activeNav={activeNav}
         onSelectNav={setActiveNav}
+        onNewSession={() => {
+          handleResetChat();
+          setActiveNav('chat');
+          setWorkspaceMode('chat');
+        }}
+        historyItems={historyItems}
         pinnedTabs={pinnedTabs}
         onSelectPinnedTab={handleSelectPinnedTab}
         onOpenPrivacyModal={() => setShowPrivacyModal(true)}
-        onAddPinnedTab={() => {
-          const newPinned: PinnedTab = {
-            id: 'tab-' + Date.now(),
-            title: 'New Page',
-            url: 'example.org',
-            iconType: 'globe',
-            isActive: false,
-          };
-          setPinnedTabs([...pinnedTabs, newPinned]);
-        }}
       />
 
-      {/* 2. Main Content Area */}
-      {activeNav === 'history' ? (
-        <HistoryView
-          historyItems={historyItems}
-          onDeleteHistoryItem={(id) => persistHistory(historyItems.filter((item) => item.id !== id))}
-          onClearAllHistory={handleClearAllHistory}
-        />
-      ) : activeNav === 'tabs' ? (
-        <TabsView
-          selectedTargetTabId={selectedTabId}
-          onSelectTargetTab={(tabId) => setSelectedTabId(tabId)}
-          targetTabs={targetTabs}
-          lockedTabIds={
-            activeSession &&
-            activeSession.status !== 'COMPLETED' &&
-            activeSession.status !== 'FAILED' &&
-            activeSession.status !== 'CANCELLED'
-              ? [activeSession.targetTabId]
-              : []
-          }
-        />
-      ) : activeNav === 'settings' ? (
-        <SettingsView
-          onClearHistory={handleClearAllHistory}
-          onThemeChange={setThemeMode}
+      {/* 2. Collapsible Right Agent Inspector Drawer */}
+      <RightPanel
+        isOpen={rightDrawerOpen}
+        onClose={() => setRightDrawerOpen(false)}
+        status={status}
+        currentStage={currentStage}
+        targetTabs={targetTabs}
+        selectedTabId={selectedTabId}
+        onSelectTargetTab={setSelectedTabId}
+        backendStatus={backendStatus}
+        activeLlm={activeLlm}
+        onOpenSettings={() => {
+          setSettingsCategory('agent');
+          setActiveNav('settings');
+        }}
+        useLiveBackend={useLiveBackend}
+        multiStepMode={multiStepMode}
+        onToggleMultiStepMode={setMultiStepMode}
+      />
+
+      {/* 3. Main Content Area */}
+      {activeNav !== 'chat' ? (
+        <div className="flex-1 h-full min-w-0 flex flex-col overflow-hidden bg-[#08090d]">
+          <div className="h-12 border-b border-white/[0.06] px-4 flex items-center justify-between shrink-0 bg-[#08090d]">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setLeftDrawerOpen(true)}
+                aria-label="Open navigation drawer"
+                title="Open navigation"
+                className="min-h-9 min-w-9 px-2 flex items-center justify-center gap-2 rounded-xl text-ivory-muted hover:bg-white/[0.06] hover:text-ivory-100 transition-colors"
+              >
+                <Menu className="w-4 h-4" />
+                <span className="hidden sm:inline text-xs font-medium">Menu</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveNav('chat')}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-ivory-100 transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to {workspaceMode === 'voice' ? 'Voice' : 'Chat'}</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRightDrawerOpen(true)}
+              aria-label="Open agent inspector"
+              className="min-h-9 min-w-9 flex items-center justify-center rounded-xl text-ivory-muted hover:bg-white/[0.06] hover:text-ivory-100 transition-colors"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            {activeNav === 'history' ? (
+              <HistoryView
+                historyItems={historyItems}
+                onDeleteTask={(id) =>
+                  persistHistory(historyItems.filter((item) => item.id !== id))
+                }
+              />
+            ) : activeNav === 'tabs' ? (
+              <TabsView
+                selectedTargetTabId={selectedTabId}
+                onSelectTargetTab={(tabId) => setSelectedTabId(tabId)}
+                onChatWithSelected={handleChatWithSelectedTabs}
+                targetTabs={targetTabs}
+                lockedTabIds={
+                  activeSession &&
+                  activeSession.status !== 'COMPLETED' &&
+                  activeSession.status !== 'FAILED' &&
+                  activeSession.status !== 'CANCELLED'
+                    ? [activeSession.targetTabId]
+                    : []
+                }
+              />
+            ) : (
+              <SettingsView
+                onClearHistory={handleClearAllHistory}
+                onThemeChange={setThemeMode}
+                onGeneralSettingsChange={setGeneralSettings}
+                agentSettings={agentSettings}
+                onAgentSettingsChange={setAgentSettings}
+                voiceAgentSettings={voiceAgentSettings}
+                onVoiceAgentSettingsChange={setVoiceAgentSettings}
+                backendStatus={backendStatus}
+                initialCategory={settingsCategory}
+                onActiveLlmChange={setActiveLlm}
+                runtimeMode={runtimeMode}
+                onRuntimeModeChange={setRuntimeMode}
+              />
+            )}
+          </div>
+        </div>
+      ) : workspaceMode === 'voice' ? (
+        <VoiceAgentView
+          onSwitchToChat={() => setWorkspaceMode('chat')}
+          onOpenLeftDrawer={() => setLeftDrawerOpen(true)}
+          onOpenInspector={() => setRightDrawerOpen(true)}
+          status={status}
+          messages={messages}
+          onSendMessage={handleSendMessage}
+          voiceExecutionEnabled={useLiveBackend}
           voiceAgentSettings={voiceAgentSettings}
-          onVoiceAgentSettingsChange={setVoiceAgentSettings}
+          agentVoice={generalSettings.agentVoice}
+          autoStartListening={generalSettings.defaultInteractionMode === 'voice'}
+          onVoiceAgentSettingsChange={(next) => {
+            setVoiceAgentSettings(next);
+            persistVoiceAgentSettings(next);
+          }}
+          activeLlm={activeLlm}
           backendStatus={backendStatus}
+          targetTabs={targetTabs}
+          selectedTabId={selectedTabId}
+          onOpenSettings={(cat) => {
+            setSettingsCategory(cat || 'agent');
+            setActiveNav('settings');
+          }}
+          activeSession={activeSession}
+          onConfirmAction={handleConfirmAction}
+          onCancelAction={handleCancelAction}
+          onResumeOrchestration={handleResumeOrchestration}
+          onCancelOrchestration={handleCancelOrchestration}
+          voiceLiveInterruptions={agentSettings.voiceLiveInterruptions}
+          voicePrivacy={privacySettings.voicePrivacy}
+          isBusy={status !== 'Ready'}
         />
       ) : (
-        <>
-          <ChatCenter
-            chatTitle={chatTitle}
-            onRenameTitle={setChatTitle}
-            status={status}
-            currentStage={currentStage}
-            messages={messages}
-            onSendMessage={handleSendMessage}
-            voiceExecutionEnabled={useLiveBackend}
-            voiceAgentSettings={voiceAgentSettings}
-            onResetChat={handleResetChat}
-            onConfirmAction={handleConfirmAction}
-            onCancelAction={handleCancelAction}
-            onRetryAction={handleRetryAction}
-            onCapturePage={() => handleRunQuickAction('capture')}
-            activeSession={activeSession}
-            onPauseOrchestration={handlePauseOrchestration}
-            onResumeOrchestration={handleResumeOrchestration}
-            onCancelOrchestration={handleCancelOrchestration}
-            isBusy={status !== 'Ready'}
-          />
-          <RightPanel
-            className="app-right-panel"
-            status={status}
-            currentStage={currentStage}
-            targetTabs={targetTabs}
-            selectedTabId={selectedTabId}
-            onSelectTargetTab={setSelectedTabId}
-            onRunQuickAction={handleRunQuickAction}
-            backendStatus={backendStatus}
-            useLiveBackend={useLiveBackend}
-            onToggleLiveBackend={setUseLiveBackend}
-            multiStepMode={multiStepMode}
-            onToggleMultiStepMode={setMultiStepMode}
-          />
-        </>
+        <ChatCenter
+          chatTitle={chatTitle}
+          onRenameTitle={setChatTitle}
+          status={status}
+          currentStage={currentStage}
+          messages={messages}
+          onSendMessage={handleSendMessage}
+          onResetChat={handleResetChat}
+          onSwitchToVoice={() => setWorkspaceMode('voice')}
+          onOpenLeftDrawer={() => setLeftDrawerOpen(true)}
+          onOpenInspector={() => setRightDrawerOpen(true)}
+          onOpenPrivacyModal={() => setShowPrivacyModal(true)}
+          onOpenTabs={() => setActiveNav('tabs')}
+          activeLlm={activeLlm}
+          backendStatus={backendStatus}
+          targetTabs={targetTabs}
+          selectedTabId={selectedTabId}
+          selectedContextTabIds={selectedContextTabIds}
+          autoAttachActiveTab={generalSettings.autoAttachActiveTab !== false}
+          responseStyle={generalSettings.responseStyle || 'Balanced'}
+          onClearContextTabs={() => setSelectedContextTabIds([])}
+          onConfirmAction={handleConfirmAction}
+          onCancelAction={handleCancelAction}
+          onRetryAction={handleRetryAction}
+          onCapturePage={() => handleRunQuickAction('capture')}
+          activeSession={activeSession}
+          onPauseOrchestration={handlePauseOrchestration}
+          onResumeOrchestration={handleResumeOrchestration}
+          onCancelOrchestration={handleCancelOrchestration}
+          reasoningVisibility={agentSettings.reasoningVisibility}
+          isBusy={status !== 'Ready'}
+          extensionTabsAvailable={extensionTabsAvailable}
+        />
       )}
 
       {/* Privacy Guarantee Modal */}

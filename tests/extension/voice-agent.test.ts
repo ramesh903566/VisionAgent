@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createVoiceRecognition,
   getFinalTranscript,
+  getVoiceTranscript,
   speakAgentResponse,
   VoiceRecognitionEvent,
   VoiceRecognitionLike,
@@ -48,6 +51,38 @@ describe('voice agent speech helpers', () => {
       lang: 'en-GB',
     });
     expect(createVoiceRecognition('fr-FR')?.lang).toBe('fr-FR');
+    expect(
+      createVoiceRecognition('en-US', { interimResults: true, continuous: true })
+    ).toMatchObject({
+      continuous: true,
+      interimResults: true,
+      lang: 'en-US',
+    });
+  });
+
+  it('extracts interim and final transcripts via getVoiceTranscript', () => {
+    const interimEvent = {
+      results: [
+        Object.assign([{ transcript: 'Find Tokyo' }], { isFinal: false }),
+      ],
+    } as VoiceRecognitionEvent;
+
+    expect(getVoiceTranscript(interimEvent)).toEqual({
+      transcript: 'Find Tokyo',
+      isFinal: false,
+    });
+
+    const finalEvent = {
+      results: [
+        Object.assign([{ transcript: 'Find Tokyo' }], { isFinal: true }),
+        Object.assign([{ transcript: 'flights' }], { isFinal: true }),
+      ],
+    } as VoiceRecognitionEvent;
+
+    expect(getVoiceTranscript(finalEvent)).toEqual({
+      transcript: 'Find Tokyo flights',
+      isFinal: true,
+    });
   });
 
   it('returns only final transcript segments', () => {
@@ -138,5 +173,62 @@ describe('voice agent settings', () => {
       ...DEFAULT_VOICE_AGENT_SETTINGS,
       enabled: false,
     });
+  });
+});
+
+describe('chat mode and voice mode separation', () => {
+  it('keeps ChatCenter dedicated to chat and routes Aura Voice UI into VoiceAgentView', () => {
+    const chatSrc = readFileSync(
+      resolve(__dirname, '../../extension/sidepanel/src/components/ChatCenter.tsx'),
+      'utf-8'
+    );
+    const voiceSrc = readFileSync(
+      resolve(__dirname, '../../extension/sidepanel/src/components/VoiceAgentView.tsx'),
+      'utf-8'
+    );
+    const appSrc = readFileSync(
+      resolve(__dirname, '../../extension/sidepanel/src/App.tsx'),
+      'utf-8'
+    );
+
+    const sidebarSrc = readFileSync(
+      resolve(__dirname, '../../extension/sidepanel/src/components/Sidebar.tsx'),
+      'utf-8'
+    );
+    const rightPanelSrc = readFileSync(
+      resolve(__dirname, '../../extension/sidepanel/src/components/RightPanel.tsx'),
+      'utf-8'
+    );
+
+    expect(chatSrc).toContain('onSwitchToVoice');
+    expect(chatSrc).toContain('expandedSteps');
+    expect(chatSrc).not.toContain('createVoiceRecognition');
+    expect(chatSrc).not.toContain('speakAgentResponse');
+
+    expect(voiceSrc).toContain('onSwitchToChat');
+    expect(voiceSrc).toContain('activeStepPill');
+    expect(voiceSrc).toContain('w-64 h-64 sm:w-72 sm:h-72');
+    expect(voiceSrc).not.toContain('<span>Stop</span>');
+    expect(voiceSrc).toContain('stopBargeInMonitor');
+    expect(voiceSrc).toContain('activeLlm');
+    expect(voiceSrc).toContain('createVoiceRecognition');
+    expect(voiceSrc).toContain('speakAgentResponse');
+
+    expect(sidebarSrc).toContain('New Session');
+    expect(sidebarSrc).toContain('app-drawer-left');
+    expect(rightPanelSrc).toContain('Agent Inspector');
+    expect(rightPanelSrc).not.toContain('Quick Actions');
+
+    const settingsSrc = readFileSync(
+      resolve(__dirname, '../../extension/sidepanel/src/components/SettingsView.tsx'),
+      'utf-8'
+    );
+    expect(settingsSrc).toContain('applyActingLlmSelection');
+
+    expect(appSrc).toContain("workspaceMode === 'voice'");
+    expect(appSrc).toContain('leftDrawerOpen');
+    expect(appSrc).toContain('rightDrawerOpen');
+    expect(appSrc).toContain('<VoiceAgentView');
+    expect(appSrc).toContain('<ChatCenter');
   });
 });

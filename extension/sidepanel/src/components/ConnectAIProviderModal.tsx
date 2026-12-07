@@ -11,15 +11,18 @@ import {
   Code,
   Zap,
   Shield,
-  Lock,
   Monitor,
   Cpu,
   Layers,
-  Database,
   AlertCircle,
   Share2,
+  Server,
 } from 'lucide-react';
-import { IntegrationProvider, IntegrationProviderId } from '@/shared/types';
+import {
+  IntegrationKeySource,
+  IntegrationProvider,
+  IntegrationProviderId,
+} from '@/shared/types';
 
 interface ProviderMeta {
   id: IntegrationProviderId;
@@ -29,7 +32,7 @@ interface ProviderMeta {
   description: string;
   isLocal?: boolean;
   defaultBaseUrl?: string;
-  capabilities: {
+  capabilities?: {
     icon: React.ComponentType<{ className?: string }>;
     label: string;
   }[];
@@ -121,13 +124,24 @@ const PROVIDER_METAS: ProviderMeta[] = [
       'Run open-source models locally on your device with 100% data residency.',
     isLocal: true,
     defaultBaseUrl: 'http://localhost:11434',
-    capabilities: [
-      { icon: Shield, label: '100% On-Device' },
-      { icon: Lock, label: 'Zero Cloud Sync' },
-      { icon: ImageIcon, label: 'Vision & Images' },
-      { icon: Database, label: 'Custom GGUF' },
-    ],
     models: ['llama3.2-vision:latest', 'llava:latest', 'qwen2.5:latest'],
+  },
+  {
+    id: 'custom',
+    name: 'Custom OpenAI-Compatible',
+    tagline: 'LM Studio, vLLM, OpenRouter',
+    docsUrl: 'https://platform.openai.com/docs/api-reference',
+    description:
+      'Connect any OpenAI-compatible HTTP endpoint such as LM Studio, vLLM, or OpenRouter.',
+    isLocal: true,
+    defaultBaseUrl: 'http://localhost:1234/v1',
+    capabilities: [
+      { icon: Server, label: 'Custom Endpoint' },
+      { icon: MessageSquare, label: 'OpenAI Chat API' },
+      { icon: Code, label: 'Tool / JSON Output' },
+      { icon: Shield, label: 'Local or Private VPC' },
+    ],
+    models: ['local-model', 'qwen2.5-coder:7b', 'openai/gpt-4o-mini'],
   },
 ];
 
@@ -136,12 +150,19 @@ interface ConnectAIProviderModalProps {
   onClose: () => void;
   providers: IntegrationProvider[];
   initialProviderId?: IntegrationProviderId;
+  showProviderSwitcher?: boolean;
+  keySource?: IntegrationKeySource;
   onConnect: (
     providerId: IntegrationProviderId,
     apiKey: string,
     model: string,
     baseUrl?: string
   ) => void;
+  onTestConnection: (
+    providerId: IntegrationProviderId,
+    model: string,
+    baseUrl?: string
+  ) => Promise<{ status: 'success' | 'error' | 'info'; message: string }>;
 }
 
 export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
@@ -149,7 +170,10 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
   onClose,
   providers,
   initialProviderId = 'gemini',
+  showProviderSwitcher = true,
+  keySource = 'backend_env',
   onConnect,
+  onTestConnection,
 }) => {
   const [selectedId, setSelectedId] = useState<IntegrationProviderId>(initialProviderId);
   const [apiKey, setApiKey] = useState('');
@@ -157,7 +181,10 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
   const [selectedModel, setSelectedModel] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
-  const [testStatus, setTestStatus] = useState<string | null>(null);
+  const [testStatus, setTestStatus] = useState<{
+    status: 'success' | 'error' | 'info';
+    message: string;
+  } | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -168,6 +195,8 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setSelectedId(initialProviderId);
+      setTestStatus(null);
+      setValidationError(null);
     }
   }, [isOpen, initialProviderId]);
 
@@ -188,6 +217,7 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
     setTestStatus(null);
     setValidationError(null);
     setIsModelDropdownOpen(false);
+    setShowKey(false);
   }, [selectedId, existingProvider, currentMeta]);
 
   // Keyboard navigation & accessibility
@@ -294,10 +324,12 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
             <path d="M10 16h4" />
           </svg>
         );
+      case 'custom':
+        return <Server className={`${dim} text-[#3B82F6] shrink-0`} aria-hidden="true" />;
     }
   };
 
-  const handleTestConnection = () => {
+  const handleTestConnection = async () => {
     setValidationError(null);
 
     if (currentMeta.isLocal) {
@@ -305,7 +337,16 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
         setValidationError('Endpoint URL is required to test connection.');
         return;
       }
-    } else {
+      try {
+        const parsedUrl = new URL(endpointUrl.trim());
+        if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+          throw new Error('Unsupported protocol');
+        }
+      } catch {
+        setValidationError('Enter a valid HTTP/HTTPS endpoint URL.');
+        return;
+      }
+    } else if (keySource === 'browser_storage') {
       if (!apiKey.trim() && (!existingProvider || !existingProvider.apiKey)) {
         setValidationError(`API Key is required to test ${currentMeta.name}.`);
         return;
@@ -314,12 +355,23 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
 
     setIsTesting(true);
     setTestStatus(null);
-
-    // Realistic behavior: Never report false positive success if actual backend is absent
-    setTimeout(() => {
+    try {
+      setTestStatus(
+        await onTestConnection(
+          selectedId,
+          selectedModel.trim() || currentMeta.models[0],
+          currentMeta.isLocal ? endpointUrl.trim() : undefined
+        )
+      );
+    } catch (error) {
+      setTestStatus({
+        status: 'error',
+        message:
+          error instanceof Error ? error.message : 'Connection test could not be completed.',
+      });
+    } finally {
       setIsTesting(false);
-      setTestStatus('Demo only — backend integration required.');
-    }, 600);
+    }
   };
 
   const handleConnect = () => {
@@ -327,11 +379,17 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
 
     if (currentMeta.isLocal) {
       if (!endpointUrl.trim()) {
-        setValidationError('Please specify a valid local endpoint URL (e.g. http://localhost:11434).');
+        setValidationError(
+          currentMeta.id === 'custom'
+            ? 'Please specify an OpenAI-compatible base URL (e.g. http://localhost:1234/v1).'
+            : 'Please specify a valid local endpoint URL (e.g. http://localhost:11434).'
+        );
         return;
       }
-    } else {
-      const activeKey = apiKey.trim() || (existingProvider?.apiKey !== '••••••••••••••••' ? existingProvider?.apiKey : '');
+    } else if (keySource === 'browser_storage') {
+      const activeKey =
+        apiKey.trim() ||
+        (existingProvider?.apiKey !== '••••••••••••••••' ? existingProvider?.apiKey : '');
       if (!activeKey) {
         setValidationError(`Please enter a valid API key for ${currentMeta.name}.`);
         return;
@@ -340,8 +398,10 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
 
     onConnect(
       selectedId,
-      currentMeta.isLocal ? '' : (apiKey.trim() || existingProvider?.apiKey || '••••••••••••••••'),
-      selectedModel,
+      currentMeta.isLocal && currentMeta.id !== 'custom'
+        ? ''
+        : apiKey.trim() || existingProvider?.apiKey || '',
+      selectedModel.trim() || currentMeta.models[0],
       currentMeta.isLocal ? endpointUrl.trim() : undefined
     );
     onClose();
@@ -358,16 +418,20 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
       {/* Modal Container */}
       <div
         ref={modalRef}
-        className="w-full max-w-2xl bg-[#0e111a] border border-white/10 rounded-2xl shadow-2xl p-6 relative text-white"
+        className={`w-full ${
+          showProviderSwitcher ? 'max-w-2xl' : 'max-w-xl'
+        } bg-[#0e111a] border border-white/10 rounded-2xl shadow-2xl p-6 relative text-white`}
       >
         {/* Header */}
         <div className="flex items-start justify-between pb-4 border-b border-white/[0.06]">
           <div>
             <h2 id="connect-provider-modal-title" className="text-base font-semibold text-white">
-              Connect AI Provider
+              {showProviderSwitcher ? 'Connect AI Provider' : `Configure ${currentMeta.name}`}
             </h2>
             <p id="connect-provider-modal-desc" className="text-xs text-ivory-muted/70 mt-0.5">
-              Add your API credentials to start using this provider with VisionAgent.
+              {showProviderSwitcher
+                ? 'Choose a provider to connect with VisionAgent.'
+                : `Update ${currentMeta.name} settings for VisionAgent.`}
             </p>
           </div>
           <button
@@ -380,34 +444,52 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
         </div>
 
         {/* Two-Column Body */}
-        <div className="grid grid-cols-[220px_1fr] gap-4 py-4">
+        <div
+          className={`grid ${
+            showProviderSwitcher ? 'grid-cols-[220px_1fr]' : 'grid-cols-1'
+          } gap-4 py-4`}
+        >
           {/* Left Column: Selectable Providers */}
-          <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
-            {PROVIDER_METAS.map((p) => {
-              const isSelected = p.id === selectedId;
-              return (
-                <button
-                  key={p.id}
-                  onClick={() => setSelectedId(p.id)}
-                  className={`w-full text-left p-2.5 rounded-xl flex items-center gap-2.5 transition-all relative ${
-                    isSelected
-                      ? 'border border-[#d4af37]/70 bg-white/[0.04] shadow-[0_0_12px_rgba(212,175,55,0.1)]'
-                      : 'border border-white/[0.04] bg-transparent hover:bg-white/[0.02] hover:border-white/10'
-                  }`}
-                >
-                  <div className="shrink-0">{renderIcon(p.id, 'sm')}</div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-white truncate">
-                      {p.name}
+          {showProviderSwitcher && (
+            <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
+              {PROVIDER_METAS.map((p) => {
+                const isSelected = p.id === selectedId;
+                const isConnected = providers.some(
+                  (provider) => provider.id === p.id && provider.isConnected
+                );
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelectedId(p.id)}
+                    className={`w-full text-left p-2.5 rounded-xl flex items-center gap-2.5 transition-all relative ${
+                      isSelected
+                        ? 'border border-[#3B82F6] bg-[#3B82F6]/10'
+                        : 'border border-white/[0.04] bg-transparent hover:bg-white/[0.02] hover:border-white/10'
+                    }`}
+                  >
+                    <div className="shrink-0">{renderIcon(p.id, 'sm')}</div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-white truncate">
+                        {p.name}
+                      </div>
+                      <div className="text-[10px] text-ivory-muted/60 truncate mt-0.5">
+                        {p.tagline}
+                      </div>
                     </div>
-                    <div className="text-[10px] text-ivory-muted/60 truncate mt-0.5">
-                      {p.tagline}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                    {isConnected && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                        role="img"
+                        aria-label="Connected"
+                        title="Connected"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Right Panel: Provider Details & Configuration */}
           <div className="p-4 rounded-xl bg-[#121520] border border-white/[0.06] space-y-4">
@@ -437,82 +519,133 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
               </a>
             </div>
 
-            {/* Capability Badges */}
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              {currentMeta.capabilities.map((cap, idx) => {
-                const IconComp = cap.icon;
-                return (
-                  <div
-                    key={idx}
-                    className="flex items-center gap-2 p-2 rounded-xl bg-white/[0.03] border border-white/[0.05]"
-                  >
-                    <IconComp className="w-3.5 h-3.5 text-ivory-muted/80 shrink-0" />
-                    <span className="text-[11px] font-medium text-ivory-100">{cap.label}</span>
-                  </div>
-                );
-              })}
-            </div>
+            {currentMeta.id === 'ollama' ? (
+              <p className="pt-1 text-[11px] text-ivory-muted/70">
+                Local runtime · Vision supported · Zero cloud sync
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                {currentMeta.capabilities?.map((cap) => {
+                  const IconComp = cap.icon;
+                  return (
+                    <div
+                      key={cap.label}
+                      className="flex items-center gap-2 p-2 rounded-xl bg-white/[0.03] border border-white/[0.05]"
+                    >
+                      <IconComp className="w-3.5 h-3.5 text-ivory-muted/80 shrink-0" />
+                      <span className="text-[11px] font-medium text-ivory-100">{cap.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {/* API Configuration */}
             <div className="space-y-3 pt-1 border-t border-white/[0.06]">
               <h4 className="text-xs font-semibold text-white">API Configuration</h4>
 
               {/* API Key / Endpoint input */}
-              <div>
-                <label
-                  htmlFor="provider-credential-input"
-                  className="text-[11px] text-ivory-muted/70 block mb-1 font-medium"
-                >
-                  {currentMeta.isLocal ? 'Endpoint URL' : 'API Key'}
-                </label>
-                <div className="relative">
-                  <input
-                    id="provider-credential-input"
-                    ref={inputRef}
-                    type={showKey || currentMeta.isLocal ? 'text' : 'password'}
-                    value={currentMeta.isLocal ? endpointUrl : apiKey}
-                    onChange={(e) => {
-                      if (currentMeta.isLocal) {
-                        setEndpointUrl(e.target.value);
-                      } else {
-                        setApiKey(e.target.value);
+              {(currentMeta.isLocal || keySource === 'browser_storage') ? (
+                <div>
+                  <label
+                    htmlFor="provider-credential-input"
+                    className="text-[11px] text-ivory-muted/70 block mb-1 font-medium"
+                  >
+                    {currentMeta.isLocal ? 'Endpoint URL' : 'Session API Key (BYOK)'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="provider-credential-input"
+                      ref={inputRef}
+                      type={currentMeta.isLocal || showKey ? 'text' : 'password'}
+                      value={currentMeta.isLocal ? endpointUrl : apiKey}
+                      onChange={(e) => {
+                        if (currentMeta.isLocal) {
+                          setEndpointUrl(e.target.value);
+                        } else {
+                          setApiKey(e.target.value);
+                        }
+                        if (validationError) setValidationError(null);
+                        setTestStatus(null);
+                      }}
+                      placeholder={
+                        currentMeta.id === 'custom'
+                          ? 'http://localhost:1234/v1'
+                          : currentMeta.isLocal
+                          ? 'http://localhost:11434'
+                          : 'Enter API key (e.g. sk-...)'
                       }
-                      if (validationError) setValidationError(null);
-                    }}
-                    placeholder={
-                      currentMeta.isLocal
-                        ? 'http://localhost:11434'
-                        : existingProvider?.apiKey
-                        ? '••••••••••••••••••••••••••••••••'
-                        : 'Enter API key (e.g. sk-...)'
-                    }
-                    className={`w-full bg-black/40 border rounded-xl pl-3 pr-9 py-2 text-xs font-mono text-white focus:outline-none transition-all ${
-                      validationError ? 'border-rose-500/50' : 'border-white/10 focus:border-white/20'
-                    }`}
-                  />
-                  {!currentMeta.isLocal && (
-                    <button
-                      type="button"
-                      onClick={() => setShowKey(!showKey)}
-                      aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ivory-muted hover:text-white"
-                    >
-                      {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  )}
+                      className={`w-full bg-black/40 border rounded-xl pl-3 pr-9 py-2 text-xs font-mono text-white focus:outline-none transition-all ${
+                        validationError ? 'border-rose-500/50' : 'border-white/10 focus:border-white/20'
+                      }`}
+                    />
+                    {!currentMeta.isLocal && (
+                      <button
+                        type="button"
+                        onClick={() => setShowKey(!showKey)}
+                        aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ivory-muted hover:text-white"
+                      >
+                        {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-ivory-muted/50 mt-1">
+                    {currentMeta.id === 'custom'
+                      ? 'OpenAI-compatible base URL (LM Studio, vLLM, or OpenRouter).'
+                      : currentMeta.isLocal
+                      ? 'Local Ollama endpoint must be accessible via HTTP (e.g. http://localhost:11434).'
+                      : 'Held in memory for this session only (never saved to plain localStorage).'}
+                  </p>
                 </div>
-                <p className="text-[10px] text-ivory-muted/50 mt-1">
-                  {currentMeta.isLocal
-                    ? 'Local Ollama endpoint must be accessible via HTTP (e.g. http://localhost:11434).'
-                    : 'Your API key is encrypted and stored securely on this device.'}
-                </p>
-              </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.06] text-[11px] text-ivory-muted/80 leading-relaxed">
+                  <strong className="text-white block mb-0.5">Backend .env Managed</strong>
+                  API credentials for {currentMeta.name} are read from the backend .env file and never stored in browser extension storage. Switch Key Source to Browser Storage to enter a session key instead.
+                </div>
+              )}
 
-              {/* Model Dropdown */}
+              {/* Optional API Key for Custom OpenAI-Compatible */}
+              {currentMeta.id === 'custom' && (
+                <div>
+                  <label
+                    htmlFor="custom-provider-api-key"
+                    className="text-[11px] text-ivory-muted/70 block mb-1 font-medium"
+                  >
+                    API Key (Optional for local servers)
+                  </label>
+                  <input
+                    id="custom-provider-api-key"
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => {
+                      setApiKey(e.target.value);
+                      setTestStatus(null);
+                    }}
+                    placeholder="Bearer token for OpenRouter / hosted vLLM (optional)"
+                    className="w-full bg-black/40 border border-white/10 focus:border-white/20 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none transition-all"
+                  />
+                </div>
+              )}
+
+              {/* Model Selection */}
               <div>
                 <label className="text-[11px] text-ivory-muted/70 block mb-1 font-medium">
                   Model
                 </label>
+                {currentMeta.id === 'custom' ? (
+                  <input
+                    type="text"
+                    aria-label="Custom model identifier"
+                    value={selectedModel}
+                    onChange={(e) => {
+                      setSelectedModel(e.target.value);
+                      setTestStatus(null);
+                    }}
+                    placeholder="e.g. qwen2.5-coder:7b or openai/gpt-4o-mini"
+                    className="w-full bg-black/40 border border-white/10 focus:border-white/20 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none transition-all"
+                  />
+                ) : (
                 <div className="relative">
                   <button
                     type="button"
@@ -532,48 +665,65 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
                           onClick={() => {
                             setSelectedModel(m);
                             setIsModelDropdownOpen(false);
+                            setTestStatus(null);
                           }}
                           className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between ${
                             selectedModel === m
-                              ? 'bg-white/10 text-white font-medium'
+                              ? 'bg-[#3B82F6]/15 text-white font-medium'
                               : 'text-ivory-muted hover:bg-white/5 hover:text-white'
                           }`}
                         >
                           <span>{m}</span>
-                          {selectedModel === m && <Check className="w-3 h-3 text-gold-light" />}
+                          {selectedModel === m && <Check className="w-3 h-3 text-[#3B82F6]" />}
                         </button>
                       ))}
                     </div>
                   )}
                 </div>
+                )}
                 <p className="text-[10px] text-ivory-muted/50 mt-1">
                   Choose the model you want to use.
                 </p>
               </div>
 
               {/* Test Connection Button & Status */}
-              <div className="pt-1 flex flex-col gap-2">
-                <div>
+              <div className="pt-1 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={handleTestConnection}
                     disabled={isTesting}
-                    className="inline-flex items-center gap-2 border border-white/10 hover:border-white/20 bg-[#161a26] hover:bg-[#1d2232] text-xs font-medium text-white px-3.5 py-1.5 rounded-xl transition-all shadow-sm disabled:opacity-50"
+                    className="inline-flex items-center gap-2 border border-white/10 hover:border-white/20 bg-[#161a26] hover:bg-[#1d2232] text-xs font-medium text-white px-3.5 py-1.5 rounded-xl transition-all disabled:opacity-50"
                   >
                     <Share2 className="w-3.5 h-3.5 text-ivory-muted" />
                     <span>{isTesting ? 'Testing...' : 'Test Connection'}</span>
                   </button>
+                  {testStatus && (
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      className={`inline-flex items-center gap-1.5 text-[10px] ${
+                        testStatus.status === 'success'
+                          ? 'text-emerald-300'
+                          : testStatus.status === 'error'
+                            ? 'text-rose-300'
+                            : 'text-sky-300'
+                      }`}
+                    >
+                      {testStatus.status === 'success' ? (
+                        <Check className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-3 h-3 shrink-0" />
+                      )}
+                      <span>{testStatus.message}</span>
+                    </span>
+                  )}
                 </div>
-
-                {testStatus && (
-                  <div className="text-[10px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5">
-                    <AlertCircle className="w-3 h-3 shrink-0" />
-                    <span>{testStatus}</span>
-                  </div>
-                )}
-
                 {validationError && (
-                  <div className="text-[10px] text-rose-300 bg-rose-500/10 border border-rose-500/20 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5">
+                  <div
+                    role="alert"
+                    className="text-[10px] text-rose-300 bg-rose-500/10 border border-rose-500/20 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5"
+                  >
                     <AlertCircle className="w-3 h-3 shrink-0" />
                     <span>{validationError}</span>
                   </div>
@@ -595,9 +745,9 @@ export const ConnectAIProviderModal: React.FC<ConnectAIProviderModalProps> = ({
           <button
             type="button"
             onClick={handleConnect}
-            className="px-6 py-2 rounded-xl bg-[var(--accent)] text-[var(--accent-ink)] font-medium text-sm transition-colors"
+            className="px-6 py-2 rounded-xl accent-blue-pill bg-[#3B82F6] hover:bg-[#2563EB] text-white font-medium text-sm transition-colors"
           >
-            Connect
+            {existingProvider?.isConnected ? 'Save Changes' : 'Connect'}
           </button>
         </div>
       </div>

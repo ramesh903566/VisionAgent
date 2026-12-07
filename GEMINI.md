@@ -6,11 +6,11 @@ This file maintains the current context, completed tasks, and architectural deci
 - **Project Structure**: Fully scaffolded and integrated with Python FastAPI backend in `backend/`, Chromium Extension in `extension/`, and local Python perception/privacy engine in `src/visionagent/`.
 - **Backend Service**: Complete Milestone 1 & 2 implementation (`visionagent_api` package) with FastAPI, Pydantic v2 strict schemas, deterministic offline `RuleProvider`, pluggable provider factory, defense-in-depth `PrivacyGuard`, and `ActionValidator`. Verified with automated unit, integration, and security tests.
 - **Real AI Providers & Multimodal Perception (Milestone 4)**: Functional AI reasoning adapters for Google Gemini (`gemini-3.8-flash` with native structured JSON and inline image data), OpenAI (`gpt-4o` with JSON schema outputs and vision image_url), Anthropic (`claude-sonnet-5-5` with tool-use structured action calls and image source blocks), and local Ollama (`llama3.2-vision` with local multimodal inference). Multimodal contracts with bounded `ImagePayload` and `OCRRegion`. Local visual perception engine (`VisualPerceiver`) using RapidOCR, PIL, and OpenCV with IoU geometric grounding to interactive DOM elements. Extension viewport capture via `chrome.tabs.captureVisibleTab` with race-free tab switching verification and restricted origin gating.
-- **Frontend Extension**: Complete VisionAgent UI and browser perception engine (`DOMPerceiver`, `LocalPrivacyGuard`, `TokenVault`, `AgentOverlay`, `ServiceWorker`) implemented with React, Tailwind CSS, Lucide icons, and Vite build pipeline. Sidepanel and popup support responsive layouts, a shared 4px spacing rhythm, readable label/metadata sizing, and persisted light, dark, and system themes. The Chat voice agent accepts spoken task instructions and executes one validated action per instruction; voice enablement, spoken replies, and speech language are configurable in Settings → Agent. Consequential actions still require explicit confirmation.
+- **Frontend Extension**: Complete VisionAgent UI and browser perception engine (`DOMPerceiver`, `LocalPrivacyGuard`, `TokenVault`, `AgentOverlay`, `ServiceWorker`) implemented with React, Tailwind CSS, Lucide icons, and Vite build pipeline. Sidepanel and popup support responsive layouts, a shared 4px spacing rhythm, readable label/metadata sizing, and persisted light, dark, and system themes. Settings and Agent Inspector use stepped slate surfaces, a centered 960px Settings frame, container-aware navigation, structured performance controls, semantic status pills, and a live pipeline stepper. History uses a compact searchable run list with relative timestamps, accessible status dots, and hover/touch per-run deletion while retaining legacy timestamp display. Chat targets and sidebar tabs are sourced from live Chrome tabs only; standalone previews clearly report that browser capture is unavailable. The Chat voice agent accepts spoken task instructions and executes one validated action per instruction; voice enablement, spoken replies, and speech language are configurable in Settings → Agent. Consequential actions still require explicit confirmation.
 - **Perception Pipeline (Milestone 3)**: On-device bounded DOM and ARIA traversal with monotonic per-snapshot IDs, viewport bounding boxes, sensitive field masking, local PII tokenization (email, phone, cards, national IDs, API keys), restricted origin gating (`chrome://`, `about:`), shadow DOM overlay, and action proposal grounding against live snapshots.
 - **Verification & Self-Correction (Milestone 6)**: Independent post-action verification engine (`ActionVerifier`) with action-specific rules (navigation, DOM mutation, attribute changes, no-op click detection, input value check without secret exposure, dropdown selection, bounded scroll/wait, terminal done/fail/ask_user); explicit task-level success criteria evaluation (`url_contains`, `element_visible`, `element_text_matches`, `element_value_matches`, `action_verified`); bounded automated self-correction with live snapshot re-grounding (max 2 retries) and strict safety boundaries prohibiting automated retries on consequential actions (`delete`, `pay`, `checkout`, `purchase`, `transfer`, etc.).
 - **Autonomous Multi-Step Agent Orchestrator (Milestone 7)**: Complete TypeScript (`extension/shared/task-planner.ts`, `extension/background/tab-manager.ts`, `extension/background/agent-orchestrator.ts`) and Python (`src/visionagent/orchestrator/planner.py`, `tab_manager.py`, `agent.py`) autonomous execution loop (`PLAN → PERCEIVE → REASON → VALIDATE → EXECUTE → VERIFY → REPLAN`). Enforces topological subgoal dependencies, immutability of completed steps, configurable execution limits, repeated no-op prevention, consequential confirmation gates, exclusive multi-tab leases with active tab verification, `chrome.storage.local` persistence & restart recovery, privileged sender authorization, and Side Panel plan/progress/control UI integration.
-- **Test Coverage**: 165 Vitest extension tests pass (160 unit/integration across 17 suites + 5 live HTTP wire integration), and 152 Pytest tests pass (including 16 dual-model security tests, backend unit/integration/security, Python orchestrator, local privacy, and 5 Playwright headless Chromium E2E tests). TypeScript checking (`tsc --noEmit`), Vite production build, and Ruff lint/format checks pass cleanly.
+- **Test Coverage**: 214 Vitest extension tests pass across 23 files with `npm test -- --exclude tests/extension/tabs-view.test.ts`; the pre-existing hanging TabsView test remains excluded. TypeScript checking (`tsc --noEmit`), Vite production build, and the Impeccable UI detector pass cleanly.
 - **Environment**: Virtual environment (`.venv`) configured with dependencies from `requirements.txt`. Node.js dependencies installed and verified.
 - **Version Control**: Git repository synchronized with `https://github.com/swaroop-bh/VisionAgent` on `master` branch.
 
@@ -318,10 +318,91 @@ This file maintains the current context, completed tasks, and architectural deci
   - Implemented `DualModelOrchestrator` (`backend/src/visionagent_api/services/dual_model_orchestrator.py`) supporting Mode A (`local_only`), Mode B (`cloud_assisted`), and Mode C (`local_fallback` strictly to local Ollama, never silently switching cloud providers).
 - **Independent Consents, Backend API & Extension UI**:
   - Added non-secret preferences & inspection status routes in `backend/src/visionagent_api/api/routes/models.py` (`/v1/models/config`, `/v1/models/preferences`, `/v1/models/health`, `/v1/models/test`, `/v1/privacy/status`, `/v1/dual/reason`).
+
+### Task 16: Screenshot-First Perception, Leakage Gate, Playwright Closed-Loop Runner & Benchmark Evaluation
+- **Privacy Gate Fix (`LocalPrivacyEngine` & `PrivacyGuard`)**:
+  - Added `local_llm_safe` tracking on `PrivacyInspectionResult` (`backend/src/visionagent_api/privacy/privacy_schemas.py`) and enforced `local_llm_safe` / `safe_for_cloud` checks inside `LocalPrivacyEngine.authorize_external_processing()` (`LOCAL_PRIVACY_MODEL_REJECTED`) so a local model's unsafe assessment always blocks cloud transmission.
+  - Added prompt-injection detection to `PrivacyGuard` (`backend/src/visionagent_api/services/privacy_guard.py`) so the offline/rule path also blocks untrusted webpage prompt-injection payloads.
+- **YOLOv8n Detector, Pluggable OCR & Local Screenshot Redaction**:
+  - Updated `UIDetector` (`src/visionagent/perception/detector.py`) to run real YOLOv8n ONNXRuntime inference (letterbox preprocessing, `(1, 4+C, N)` decoding, `cv2.dnn.NMSBoxes`) and Ultralytics YOLOv8n `.pt` inference (`models/yolov8n_ui.pt` via `scripts/train_ui_detector.py`), fused with inner-contour (`cv2.RETR_LIST`) NMS proposals.
+  - Updated `VisualPerceiver` (`src/visionagent/perception/ocr.py`) and `PerceptionFusion` (`src/visionagent/perception/fusion.py`) with pluggable OCR (`rapidocr` / `easyocr`), tight-box visual-OCR grounding, and promotion of visual canvas/borderless controls.
+  - Added `ScreenshotPrivacyProcessor.detect_and_mask_pii` (`backend/src/visionagent_api/privacy/screenshot_privacy.py`) and `ScreenshotRedactor` (`src/visionagent/privacy/redaction.py`) to detect PII in OCR text + DOM bounds, mask pixels, re-run OCR, and enforce the `IndependentLeakScanner` leakage gate before any reasoning call.
+- **Playwright Closed-Loop Runner & Extension Loopback Wiring**:
+  - Implemented `VisionAgentRunner` (`src/visionagent/runner.py`) executing the complete `SEE -> PROTECT -> REASON -> ACT -> VERIFY` loop on Playwright Chromium with screenshot/OCR post-action verification (`PythonActionVerifier` in `src/visionagent/action/verifier.py`) and wired `src/visionagent/cli.py` to run it end-to-end.
+  - Added local loopback `POST /v1/perceive/local` (`backend/src/visionagent_api/api/routes/perception.py`) and wired `BackendClient.perceiveLocal` into `extension/background/service-worker.ts` and `extension/background/agent-orchestrator.ts` so real browser captures run local visual detection, OCR, and PII redaction even when `remoteVisionConsent` is disabled.
+- **Reproducible Evaluation Suite & Artifacts (`eval/`)**:
+  - Executed `eval/run_benchmark.py` across the Gmail-style compose demo, dynamic canvas visual-only control, PII/prompt-injection suite, T1–T9 matrix, and repeated VisionAgent vs. DOM-selector baseline trials; saved artifacts in `eval/results/`, `eval/charts/`, and `eval/artifacts/gmail_demo/`.
   - Enforced independent `allow_cloud_text_context` and `allow_remote_screenshots` consents (both default `false`) in `extension/background/service-worker.ts`, `extension/background/agent-orchestrator.ts`, `SettingsView.tsx` ("AI Model Configuration" + split privacy toggles), and `ChatCenter.tsx` (mode/privacy/fallback status badges), while keeping all API keys strictly on backend `.env`.
 - **Verification**:
   - Added `backend/tests/security/test_dual_model_security.py` (16 tests) and `tests/extension/dual-model-consent.test.ts` (7 tests).
   - Full regression: `152 passed` (Pytest), `160 passed` (Vitest unit/integration), `5 passed` (Vitest live HTTP wire), `npm run typecheck`, `npm run build`, and Ruff checks all pass cleanly.
+
+### Task 17: Provider Connection Modal Streamlining
+- **Provider-specific connection flow**:
+  - Provider card configuration opens the modal directly for that provider, closes the background settings drawer, and hides the provider switcher; the top-level `Connect Provider` action retains the full picker.
+  - Added connected-state dots in the picker and a `Save Changes` action for already connected providers.
+- **Ollama and connection feedback**:
+  - Kept the Ollama endpoint visible as plain text and replaced its feature pills with a compact metadata line; cloud API keys remain password-masked.
+  - Replaced simulated connection success with backend connectivity checks, inline feedback, and loopback-only custom Ollama endpoint support.
+  - Kept the primary action on the electric-blue accent.
+- **Verification**:
+  - `npm run typecheck` and `npm run build` pass; 212 Vitest tests pass when excluding the pre-existing hanging `tabs-view.test.ts`.
+  - Backend model endpoint tests pass (10); targeted Ruff lint/format checks pass; Impeccable detector reports no findings.
+  - Browser-checked both provider-specific configuration and the generic provider picker; the configuration modal appears without the drawer or picker.
+
+### Task 18: Performance, Shortcuts & Advanced Settings
+- **Performance Preferences**:
+  - Added persisted Power Saver, Balanced, and Max Accuracy profiles, local model keep-alive preference, hardware acceleration, response streaming, low-latency voice, and optional compact runtime status.
+  - Profiles update agent perception, screenshot, scrolling, and screenshot-quality preferences. The UI accurately notes viewport/runtime limitations where the backend does not expose a requested hardware or telemetry control.
+- **Shortcuts**:
+  - Added editable shortcut references for side panel, Voice Live, push-to-talk, and quick capture; linked users to Chrome's shortcut manager for active global bindings.
+  - Documented composer shortcuts and connected Escape to cancel active orchestration.
+- **Advanced Settings**:
+  - Moved runtime mode selection out of the Agent Inspector toggle; added guarded Rule Engine selection, persistent custom task instructions, and credential-excluding settings export/import.
+  - Added diagnostics export, safe perception-cache clearing, reset-all preferences, and a confirmation flow to wipe chat history, redaction audit data, and in-memory vault tokens.
+  - Added cache invalidation that clears both background and orchestrator tab snapshots without dropping active leases.
+- **Verification**:
+  - `npm run typecheck` and `npm run build` pass; 34 focused power-user/settings/cache/vault tests pass.
+  - Full Vitest and isolated `tabs-view.test.ts` runs did not complete because the existing tabs-view test worker remained running.
+  - Narrow sidepanel layout was browser-checked without horizontal overflow; Impeccable detector reports no findings.
+
+### Task 19: Responsive Settings & Inspector Polish
+- **Responsive Settings Layout**:
+  - Constrained Settings to a centered 960px frame, aligned search with the header, and switched the category rail to a horizontally scrollable tab bar below 640px using container queries.
+  - Replaced heavy category cards with compact rows and softened the selected state with a blue tint and left accent.
+- **Settings Controls & Theme Tokens**:
+  - Added stepped dark/light surface, border, text, accent, status, and monospace tokens.
+  - Replaced the empty Performance placeholder with compact status messaging; reshaped existing compute and local-model options as scannable setting rows without adding unsupported preferences.
+  - Removed unused summary columns from sections that have no summary content.
+- **Agent Inspector**:
+  - Added compact semantic status pills, monospace model and URL values, and a vertical five-stage pipeline with completed, active, and pending states.
+- **Verification**:
+  - `npm test -- --exclude tests/extension/tabs-view.test.ts`: 214 tests pass; the pre-existing `tabs-view.test.ts` worker remains excluded due to its hang.
+  - Browser-checked narrow and centered wide layouts, selected-tab visibility, and no horizontal overflow; Impeccable detector reports no findings.
+  - Task 20 below replaces the mock tab defaults with nullable live-tab state; its verification confirms `npm run typecheck` and `npm run build` pass.
+
+### Task 20: Chat Preview State, Tab Sync & Error Clarity
+- **Live Tab State**:
+  - Removed seeded GitHub, YouTube, portal, and sample-site tabs. Target and sidebar tabs now come only from Chrome's live tab query and activation events, and selecting a sidebar tab selects that real browser tab.
+  - Removed fallback target ID `1`; task, retry, confirmation, and capture flows no longer fabricate a browser target when none is selected.
+- **Preview & Chat Feedback**:
+  - Detects missing extension tab APIs on initial render, shows a preview-mode banner, suppresses screenshot-capture errors by disabling capture, and reports task failures at the `SEE` stage when preview mode has no browser tab.
+  - Keeps the Send arrow visible, improves navigation drawer hide/reopen affordances, adds a divider to the chat header, and styles failed pipeline stages distinctly from successful traces with readable contrast.
+- **Verification**:
+  - `npm run typecheck` and `npm run build` pass.
+  - `npm test -- --exclude tests/extension/tabs-view.test.ts`: 214 tests pass; the pre-existing hanging test remains excluded.
+  - Browser-checked preview/no-tab state, disabled screenshot capture, send interaction and `SEE failed` feedback, navigation drawer toggling, and narrow-screen layout without horizontal overflow. Impeccable detector reports no findings.
+
+### Task 21: MVP History & Chat Feedback Polish
+- **Minimal History**:
+  - Replaced the detailed history workspace with a single-column run list showing a truncated prompt, site and relative timestamp, accessible status dot, and per-run delete control. Search remains available; date filters and the detail/replay/export surface are removed.
+  - New entries persist only the sanitized prompt, sanitized URL, status, and epoch timestamp; older entries continue to display their saved formatted timestamp.
+- **Chat Feedback**:
+  - Suppressed the `(unknown)` provider suffix and provider labels before a pipeline stage starts.
+  - Rendered failure prose in a red-tinted alert container while retaining the stage-specific failure badge and circular Send control.
+- **Verification**:
+  - `npm run typecheck`, `npm test -- --exclude tests/extension/tabs-view.test.ts` (214 tests), and `npm run build` pass.
+  - Browser-checked History at desktop and mobile widths, search and delete behavior, hover-only desktop deletion, the enabled Send control with typed text, and preview failure alert styling. Impeccable detector reports no findings.
 
 ---
 *Note for AI Agents: Always update the "Completed Tasks" and "Current State" sections of this file upon completing a new feature, module, or fix.*

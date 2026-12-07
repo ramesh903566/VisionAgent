@@ -10,14 +10,27 @@
  * - Strictly validates argument bounds (scroll amount, wait durations).
  */
 
-import { ActionProposal, PerceptionElement, PerceptionSnapshot, SanitizedContext } from './types';
+import {
+  ActionProposal,
+  AgentSettings,
+  PerceptionElement,
+  PerceptionSnapshot,
+  SanitizedContext,
+} from './types';
+import { extractHostname, matchesDomainRule, mergeAgentSettings } from './agent-settings';
 
 export interface ActionValidationResult {
   valid: boolean;
   error?: string;
   code?: string;
   requiresUserConfirmation?: boolean;
+  blockedByDomainRule?: string;
   matchedElement?: PerceptionElement;
+}
+
+export interface ActionValidationOptions {
+  agentSettings?: Partial<AgentSettings>;
+  currentUrl?: string;
 }
 
 const SUPPORTED_ACTIONS = new Set([
@@ -42,6 +55,41 @@ const SENSITIVE_ACTION_KEYWORDS = [
   'submit order',
 ];
 
+const DESTRUCTIVE_ACTION_KEYWORDS = [
+  'delete',
+  'remove',
+  'destroy',
+  'erase',
+  'cancel subscription',
+  'deactivate',
+  'close account',
+];
+
+const FINANCIAL_ACTION_KEYWORDS = [
+  'pay',
+  'checkout',
+  'purchase',
+  'transfer',
+  'confirm payment',
+  'submit order',
+  'buy now',
+  'place order',
+  'billing',
+];
+
+const FORM_AND_LOGIN_KEYWORDS = [
+  'submit',
+  'login',
+  'log in',
+  'sign in',
+  'signin',
+  'sign up',
+  'signup',
+  'register',
+  'authenticate',
+  'password',
+];
+
 export class ActionProposalValidator {
   /**
    * Validate an untrusted ActionProposal against client perception context and security constraints.
@@ -49,7 +97,8 @@ export class ActionProposalValidator {
   static validate(
     proposal: ActionProposal,
     context?: SanitizedContext,
-    snapshot?: PerceptionSnapshot
+    snapshot?: PerceptionSnapshot,
+    options?: ActionValidationOptions
   ): ActionValidationResult {
     // 1. Basic Action Kind
     if (!proposal || !proposal.action) {
@@ -254,13 +303,99 @@ export class ActionProposalValidator {
 
     // 6. Check for high-risk / irreversible actions requiring explicit user confirmation
     const reasonLower = (proposal.reason || '').toLowerCase();
-    const isSensitive = SENSITIVE_ACTION_KEYWORDS.some((kw) =>
-      reasonLower.includes(kw)
-    );
+    const elementTextLower = [
+      matchedElement?.label || '',
+      matchedElement?.attributes?.id || '',
+      matchedElement?.role || '',
+      matchedElement?.type || '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    const combinedText = `${reasonLower} ${elementTextLower}`.trim();
+
+    if (!options?.agentSettings) {
+      const isSensitive = SENSITIVE_ACTION_KEYWORDS.some((kw) => reasonLower.includes(kw));
+      return {
+        valid: true,
+        requiresUserConfirmation: isSensitive,
+        matchedElement,
+      };
+    }
+
+    const effectiveSettings = mergeAgentSettings(options.agentSettings);
+    const activeUrl =
+      options.currentUrl || snapshot?.urlSanitized || snapshot?.url || context?.url_sanitized || '';
+    const isInteractiveAction =
+      proposal.action === 'click' ||
+      proposal.action === 'type' ||
+      proposal.action === 'select' ||
+      proposal.action === 'scroll';
+
+    // Site-specific blocked domain rule: never auto-act on blocked domains
+    const blockedDomain = matchesDomainRule(activeUrl, effectiveSettings.siteRules.blockedDomains);
+    if (blockedDomain && isInteractiveAction) {
+      return {
+        valid: true,
+        requiresUserConfirmation: true,
+        blockedByDomainRule: blockedDomain,
+        matchedElement,
+      };
+    }
+
+    if (effectiveSettings.actionPermissionLevel === 'ask_every') {
+      const needsConfirm =
+        proposal.action === 'click' ||
+        proposal.action === 'type' ||
+        proposal.action === 'select';
+      return {
+        valid: true,
+        requiresUserConfirmation: needsConfirm,
+        matchedElement,
+      };
+    }
+
+    if (effectiveSettings.actionPermissionLevel === 'autonomous') {
+      return {
+        valid: true,
+        requiresUserConfirmation: false,
+        matchedElement,
+      };
+    }
+
+    // Smart Approval (Recommended):
+    // Auto-executes safe read/navigation actions (scroll, wait, filtering), pauses on high-risk or destructive actions.
+    let requiresConfirm = DESTRUCTIVE_ACTION_KEYWORDS.some((kw) => combinedText.includes(kw));
+
+    if (!requiresConfirm && effectiveSettings.confirmations.financialAndCheckout) {
+      requiresConfirm = FINANCIAL_ACTION_KEYWORDS.some((kw) => combinedText.includes(kw));
+    }
+
+    if (!requiresConfirm && effectiveSettings.confirmations.formSubmissionsAndLogins) {
+      const isPasswordTarget =
+        matchedElement?.type === 'password' || matchedElement?.piiType === 'password';
+      requiresConfirm =
+        isPasswordTarget || FORM_AND_LOGIN_KEYWORDS.some((kw) => combinedText.includes(kw));
+    }
+
+    if (!requiresConfirm && effectiveSettings.confirmations.crossDomainNavigation && isInteractiveAction) {
+      const currentHost = extractHostname(activeUrl);
+      const urlMatches = `${proposal.reason || ''} ${matchedElement?.label || ''}`.match(
+        /https?:\/\/[^\s"'<>]+/gi
+      );
+      if (urlMatches && currentHost) {
+        requiresConfirm = urlMatches.some((candidateUrl) => {
+          const targetHost = extractHostname(candidateUrl);
+          return Boolean(targetHost && targetHost !== currentHost);
+        });
+      }
+      if (!requiresConfirm && /\b(external site|cross-domain|different domain|new domain)\b/i.test(combinedText)) {
+        requiresConfirm = true;
+      }
+    }
 
     return {
       valid: true,
-      requiresUserConfirmation: isSensitive,
+      requiresUserConfirmation: requiresConfirm,
       matchedElement,
     };
   }

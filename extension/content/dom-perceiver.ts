@@ -93,6 +93,23 @@ export class DOMPerceiver {
         continue;
       }
 
+      if (options.viewportOnly && typeof el.getBoundingClientRect === 'function') {
+        const win = el.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+        if (win && win.innerHeight > 0 && win.innerWidth > 0) {
+          const rect = el.getBoundingClientRect();
+          if (
+            rect.width > 0 &&
+            rect.height > 0 &&
+            (rect.bottom <= 0 ||
+              rect.top >= win.innerHeight ||
+              rect.right <= 0 ||
+              rect.left >= win.innerWidth)
+          ) {
+            continue;
+          }
+        }
+      }
+
       const tag = el.tagName.toLowerCase();
       const type = this.determineElementType(el);
       const inputType =

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { handleMessage, sanitizeUrl } from '../../extension/background/service-worker';
 import { BackendClient } from '../../extension/shared/backend-client';
+import { TokenVault } from '../../extension/shared/privacy-pipeline';
 import {
   ExtensionMessage,
   ReasoningResponse,
@@ -38,6 +39,27 @@ describe('Service Worker Orchestration', () => {
         status: string;
       };
       expect(res.status).toBe('ok');
+    });
+
+    it('clears local vault tokens across extension contexts', async () => {
+      const vault = TokenVault.getInstance();
+      const token = vault.tokenize('EMAIL', 'person@example.test');
+      vi.stubGlobal('chrome', {
+        runtime: { id: 'visionagent-test', lastError: null },
+        tabs: {
+          query: vi.fn().mockResolvedValue([]),
+          sendMessage: vi.fn(),
+        },
+      });
+
+      const res = (await handleMessage(
+        { type: 'CLEAR_LOCAL_VAULT' },
+        mockBackend
+      )) as { success: boolean; failedContexts: number };
+
+      expect(res.success).toBe(true);
+      expect(res.failedContexts).toBe(0);
+      expect(vault.resolve(token)).toBeUndefined();
     });
 
     it('handles CHECK_BACKEND_HEALTH successfully', async () => {

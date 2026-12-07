@@ -1,4 +1,5 @@
-import type { VoiceAgentLanguage } from '../../shared/types';
+import { AGENT_VOICE_OPTIONS } from '../../shared/general-settings';
+import type { AgentVoiceOption, VoiceAgentLanguage } from '../../shared/types';
 
 export interface VoiceRecognitionAlternative {
   transcript: string;
@@ -32,8 +33,14 @@ interface VoiceRecognitionWindow extends Window {
   webkitSpeechRecognition?: new () => VoiceRecognitionLike;
 }
 
+export interface VoiceRecognitionOptions {
+  continuous?: boolean;
+  interimResults?: boolean;
+}
+
 export function createVoiceRecognition(
-  language: VoiceAgentLanguage = 'device'
+  language: VoiceAgentLanguage = 'device',
+  options?: VoiceRecognitionOptions
 ): VoiceRecognitionLike | null {
   if (typeof window === 'undefined') return null;
 
@@ -43,8 +50,8 @@ export function createVoiceRecognition(
   if (!Recognition) return null;
 
   const recognition = new Recognition();
-  recognition.continuous = false;
-  recognition.interimResults = false;
+  recognition.continuous = options?.continuous ?? false;
+  recognition.interimResults = options?.interimResults ?? false;
   recognition.lang =
     language === 'device' ? window.navigator.language || 'en-US' : language;
   return recognition;
@@ -63,10 +70,39 @@ export function getFinalTranscript(event: VoiceRecognitionEvent): string {
   return finalSegments.join(' ');
 }
 
+export function getVoiceTranscript(event: VoiceRecognitionEvent): {
+  transcript: string;
+  isFinal: boolean;
+} {
+  const segments: string[] = [];
+  let hasFinal = false;
+
+  for (let index = 0; index < event.results.length; index += 1) {
+    const result = event.results[index];
+    const text = result?.[0]?.transcript?.trim();
+    if (text) {
+      segments.push(text);
+    }
+    if (result?.isFinal) {
+      hasFinal = true;
+    }
+  }
+
+  return {
+    transcript: segments.join(' ').trim(),
+    isFinal: hasFinal,
+  };
+}
+
+export interface SpeakAgentOptions {
+  voice?: AgentVoiceOption;
+  onEnd?: () => void;
+}
+
 export function speakAgentResponse(
   text: string,
   language: VoiceAgentLanguage = 'device',
-  onEnd?: () => void
+  onEndOrOptions?: (() => void) | SpeakAgentOptions
 ): boolean {
   if (
     typeof window === 'undefined' ||
@@ -77,11 +113,23 @@ export function speakAgentResponse(
     return false;
   }
 
+  const options: SpeakAgentOptions =
+    typeof onEndOrOptions === 'function' ? { onEnd: onEndOrOptions } : onEndOrOptions ?? {};
+
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = language === 'device' ? window.navigator.language || 'en-US' : language;
-  utterance.onend = () => onEnd?.();
-  utterance.onerror = () => onEnd?.();
+
+  if (options.voice) {
+    const profile = AGENT_VOICE_OPTIONS.find((item) => item.id === options.voice);
+    if (profile) {
+      utterance.rate = profile.rate;
+      utterance.pitch = profile.pitch;
+    }
+  }
+
+  utterance.onend = () => options.onEnd?.();
+  utterance.onerror = () => options.onEnd?.();
   window.speechSynthesis.speak(utterance);
   return true;
 }

@@ -102,6 +102,13 @@ export class TabManager {
     this.tabGenerations.set(tabId, currentGen);
   }
 
+  public clearSnapshots(): void {
+    this.tabPerceptions.clear();
+    for (const [tabId, generation] of this.tabGenerations) {
+      this.tabGenerations.set(tabId, generation + 1);
+    }
+  }
+
   /**
    * Validate that the intended task tab is currently the active tab when querying active browser state.
    * Ensures we never assume the currently active tab is the intended task tab or act on background tabs blindly.

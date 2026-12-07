@@ -82,6 +82,39 @@ describe('BackendClient', () => {
     }
   });
 
+  it('passes a custom loopback endpoint to the Ollama connection test', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        provider: 'ollama',
+        model: 'llama3.2-vision',
+        connected: true,
+        details: { available: true, model_available: true, available_models: ['llama3.2-vision'] },
+      }),
+    } as Response);
+
+    const client = new BackendClient({ baseUrl: 'http://127.0.0.1:8000' });
+    const result = await client.testProviderConnection(
+      'ollama',
+      'llama3.2-vision',
+      'http://localhost:11435'
+    );
+
+    expect(result.ok).toBe(true);
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:8000/v1/models/test',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          provider: 'ollama',
+          model: 'llama3.2-vision',
+          base_url: 'http://localhost:11435',
+        }),
+      })
+    );
+  });
+
   it('successfully executes a reasoning request using the RuleProvider', async () => {
     const mockResponse = {
       action_id: 'action-123',

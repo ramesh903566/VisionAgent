@@ -122,27 +122,41 @@ class RuleProvider(BaseReasoningProvider):
         """Find an input element matching task hints, returning element and symbolic value_ref."""
         input_elements = [e for e in elements if e.type in {"input", "textarea", "combobox"}]
 
-        # Check specific fields
+        # Check specific fields using word boundaries first to avoid substring collisions (e.g. 'to' in 'into')
         for field in [
             "email",
             "username",
             "password",
+            "subject",
+            "recipient",
+            "to",
+            "body",
+            "message",
             "name",
             "phone",
             "address",
             "search",
             "query",
         ]:
-            if field in task_lower:
+            if re.search(rf"\b{re.escape(field)}\b", task_lower):
+                for elem in input_elements:
+                    lbl = (elem.label or "").lower()
+                    if re.search(rf"\b{re.escape(field)}\b", lbl):
+                        return elem, f"profile.{field}"
                 for elem in input_elements:
                     lbl = (elem.label or "").lower()
                     if field in lbl:
                         return elem, f"profile.{field}"
 
-        # If no specific keyword, check any input element whose label is mentioned in task
+        # Word-boundary label match before substring fallback
         for elem in input_elements:
-            lbl = (elem.label or "").lower()
-            if lbl and lbl in task_lower:
+            lbl = (elem.label or "").lower().strip()
+            if lbl and re.search(rf"\b{re.escape(lbl)}\b", task_lower):
+                return elem, "profile.default"
+
+        for elem in input_elements:
+            lbl = (elem.label or "").lower().strip()
+            if lbl and len(lbl) > 2 and lbl in task_lower:
                 return elem, "profile.default"
 
         # If only one input element exists, assume it is the intended field
@@ -161,10 +175,16 @@ class RuleProvider(BaseReasoningProvider):
             if e.type in {"button", "link", "checkbox", "radio", "tab", "generic"}
         ]
 
-        # Priority: Exact or high-confidence label match
+        # Priority: Exact or high-confidence label match (also tolerate OCR missing spaces like 'ConfirmAction')
+        task_compact = re.sub(r"\s+", "", task_lower)
         for elem in clickables:
             lbl = (elem.label or "").lower().strip()
-            if lbl and (lbl in task_lower or task_lower in lbl):
+            lbl_compact = re.sub(r"\s+", "", lbl)
+            if lbl and (
+                lbl in task_lower
+                or task_lower in lbl
+                or (len(lbl_compact) > 3 and lbl_compact in task_compact)
+            ):
                 return elem
 
         # Look for submit button if 'submit' in task

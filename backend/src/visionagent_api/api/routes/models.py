@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Literal
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 
 from visionagent_api.core.config import Settings, get_settings
 from visionagent_api.privacy.local_privacy_engine import LocalPrivacyEngine
@@ -27,6 +29,41 @@ class ProviderTestRequest(BaseModel):
 
     provider: Literal["ollama", "gemini", "openai", "anthropic", "rule"]
     model: str | None = None
+    base_url: str | None = Field(default=None, max_length=2048)
+
+
+def _validate_local_ollama_base_url(base_url: str) -> str:
+    try:
+        parsed = urlsplit(base_url)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid Ollama endpoint URL.") from exc
+
+    is_loopback = hostname == "localhost"
+    if hostname and not is_loopback:
+        try:
+            is_loopback = ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            is_loopback = False
+
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not hostname
+        or not is_loopback
+        or parsed.username is not None
+        or parsed.password is not None
+        or (port is not None and not 1 <= port <= 65535)
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Ollama connection tests only support HTTP(S) loopback endpoints.",
+        )
+
+    return base_url.rstrip("/")
 
 
 @router.get("/models/config", summary="Get Current Dual-Model Configuration & Consent Status")
@@ -102,6 +139,14 @@ async def test_provider_connection(
     settings: Settings = Depends(get_settings),
 ) -> dict:
     overrides: dict = {"provider": body.provider}
+    if body.base_url:
+        if body.provider != "ollama":
+            raise HTTPException(
+                status_code=422,
+                detail="A custom endpoint URL is only supported for Ollama tests.",
+            )
+        overrides["ollama_base_url"] = _validate_local_ollama_base_url(body.base_url)
+
     if body.model:
         if body.provider == "ollama":
             overrides["ollama_model"] = body.model

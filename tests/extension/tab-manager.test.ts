@@ -72,6 +72,27 @@ describe('TabManager Multi-Tab Orchestration (Milestone 7)', () => {
     expect(tabManager.getTabGeneration(2)).toBe(1);
   });
 
+  it('clears cached snapshots while preserving active tab leases and invalidating old generations', () => {
+    tabManager.setTabSnapshot(7, {
+      snapshotId: 'snapshot-7',
+      generationId: 1,
+      tabId: 7,
+      url: 'https://example.com',
+      urlSanitized: 'https://example.com',
+      title: 'Cached tab',
+      elements: [],
+      redactedTokensCount: 0,
+      capturedAt: Date.now(),
+    });
+    tabManager.acquireTabLease(7, 'active-task');
+
+    tabManager.clearSnapshots();
+
+    expect(tabManager.getTabSnapshot(7)).toBeUndefined();
+    expect(tabManager.getTabGeneration(7)).toBe(2);
+    expect(tabManager.isTabLocked(7)).toBe(true);
+  });
+
   it('fails closed when validating restricted browser pages', async () => {
     (globalThis as any).chrome = {
       tabs: {

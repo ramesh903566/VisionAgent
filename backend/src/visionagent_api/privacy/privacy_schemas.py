@@ -74,6 +74,10 @@ class PrivacyInspectionResult(BaseModel):
     local_llm_verified: bool = Field(
         ..., description="True only if local Ollama model genuinely completed inspection"
     )
+    local_llm_safe: bool = Field(
+        default=True,
+        description="True only if local Ollama model itself assessed the request safe for cloud",
+    )
     deterministic_verified: bool = Field(
         ..., description="True if deterministic checks completed without unhandled errors"
     )

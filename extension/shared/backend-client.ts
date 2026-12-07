@@ -19,8 +19,11 @@ import {
   DualModelPreferences,
   DualModelPrivacyStatus,
   HealthResponse,
+  ImagePayload,
+  OCRRegion,
   ReasoningRequest,
   ReasoningResponse,
+  SanitizedElement,
 } from './types';
 
 export type Result<T> =
@@ -99,12 +102,13 @@ export class BackendClient {
    */
   async testProviderConnection(
     provider: 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'rule',
-    model?: string
+    model?: string,
+    baseUrl?: string
   ): Promise<Result<{ provider: string; model?: string; connected: boolean; details?: Record<string, unknown> }>> {
     return this.request('/v1/models/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, model }),
+      body: JSON.stringify({ provider, model, ...(baseUrl ? { base_url: baseUrl } : {}) }),
     });
   }
 
@@ -177,6 +181,32 @@ export class BackendClient {
    */
   async dualReason(request: ReasoningRequest): Promise<Result<ReasoningResponse>> {
     return this.reason(request, { dualModel: true });
+  }
+
+  /**
+   * Run local on-device visual detection, OCR, grounding, and screenshot PII redaction (/v1/perceive/local).
+   */
+  async perceiveLocal(payload: {
+    screenshot: ImagePayload;
+    elements: SanitizedElement[];
+    sensitive_boxes?: number[][];
+  }): Promise<
+    Result<{
+      ok: boolean;
+      elements: SanitizedElement[];
+      ocr_regions: OCRRegion[];
+      ui_boxes_count: number;
+      pii_redacted_count: number;
+      leakage_gate_passed: boolean;
+      reason_code: string;
+      redacted_screenshot?: ImagePayload | null;
+    }>
+  > {
+    return this.request('/v1/perceive/local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
   }
 
   /**

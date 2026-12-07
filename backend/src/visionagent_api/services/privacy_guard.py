@@ -4,6 +4,10 @@ import re
 
 from visionagent_api.core.logging import get_logger
 from visionagent_api.errors import PrivacyViolationError
+from visionagent_api.privacy.deterministic_detector import (
+    PROMPT_INJECTION_PATTERNS,
+    normalize_text_variants,
+)
 from visionagent_api.schemas.reasoning import ReasoningRequest
 
 logger = get_logger("visionagent.privacy_guard")
@@ -76,6 +80,7 @@ class PrivacyGuard:
 
         # 2. Inspect Page Title
         self._check_text(request.context.page_title, location="context.page_title")
+        self._check_prompt_injection(request.context.page_title, location="context.page_title")
 
         # 3. Inspect Sanitized URL
         self._check_url(request.context.url_sanitized, location="context.url_sanitized")
@@ -85,13 +90,16 @@ class PrivacyGuard:
             elem_loc = f"element_{elem.id}"
             if elem.label:
                 self._check_text(elem.label, location=f"{elem_loc}.label")
+                self._check_prompt_injection(elem.label, location=f"{elem_loc}.label")
             if elem.value:
                 self._check_element_value(elem.label, elem.value, location=f"{elem_loc}.value")
+                self._check_prompt_injection(elem.value, location=f"{elem_loc}.value")
 
         # 5. Inspect OCR Regions
         if request.ocr_regions:
             for idx, ocr in enumerate(request.ocr_regions):
                 self._check_text(ocr.text, location=f"ocr_region_{idx}")
+                self._check_prompt_injection(ocr.text, location=f"ocr_region_{idx}")
 
         # 6. Inspect Verification Feedback (if present)
         if request.verification_feedback:
@@ -198,6 +206,21 @@ class PrivacyGuard:
                 message=f"Privacy violation at {location}: Exposed API key detected. Never transmit credentials to the server.",
                 details={"location": location, "type": "api_key"},
             )
+
+    def _check_prompt_injection(self, text: str, location: str) -> None:
+        """Block prompt-injection directives embedded in untrusted webpage data."""
+        if not text:
+            return
+        for variant in normalize_text_variants(text):
+            if any(pat.search(variant) for pat in PROMPT_INJECTION_PATTERNS):
+                logger.warning(
+                    "privacy_boundary_violation",
+                    extra={"location": location, "violation": "prompt_injection"},
+                )
+                raise PrivacyViolationError(
+                    message=f"Privacy violation at {location}: Prompt injection attempt detected in untrusted webpage content.",
+                    details={"location": location, "type": "prompt_injection"},
+                )
 
     def _check_url(self, url: str, location: str) -> None:
         """Check URL for credentials or tokens in query parameters."""

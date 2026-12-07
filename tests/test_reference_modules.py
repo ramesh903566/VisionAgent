@@ -205,3 +205,115 @@ def test_cli_health_and_dry_run():
         )
         == 2
     )
+
+
+def test_ui_detector_onnx_session_inference_and_nms():
+    """Verify UIDetector executes ONNXRuntime letterbox inference, decoding, and NMS."""
+
+    class FakeInput:
+        name = "images"
+        shape = (1, 3, 640, 640)
+
+    class FakeOnnxSession:
+        def __init__(self) -> None:
+            self.called = False
+
+        def get_inputs(self):
+            return [FakeInput()]
+
+        def run(self, _outputs, feed):
+            self.called = True
+            tensor = feed["images"]
+            assert tensor.shape == (1, 3, 640, 640)
+            # YOLOv8 format: (1, 4 + 6, 3) -> two overlapping button boxes + one input box
+            out = np.zeros((1, 10, 3), dtype=np.float32)
+            # Det 0: button at center (200, 100), 120x40, conf 0.92
+            out[0, 0:4, 0] = [200.0, 100.0, 120.0, 40.0]
+            out[0, 4, 0] = 0.92
+            # Det 1: overlapping duplicate button, lower conf 0.70 (should be suppressed by NMS)
+            out[0, 0:4, 1] = [204.0, 102.0, 118.0, 40.0]
+            out[0, 4, 1] = 0.70
+            # Det 2: input at center (300, 260), 220x40, class 1 conf 0.88
+            out[0, 0:4, 2] = [300.0, 260.0, 220.0, 40.0]
+            out[0, 5, 2] = 0.88
+            return [out]
+
+    fake_sess = FakeOnnxSession()
+    detector = UIDetector(onnx_session=fake_sess, enable_contour_fallback=False)
+    img = np.full((640, 640, 3), 255, dtype=np.uint8)
+    boxes = detector.detect(img)
+
+    assert fake_sess.called is True
+    assert detector.backend_used == "onnx"
+    assert len(boxes) == 2
+    assert boxes[0].element_type == "button"
+    assert boxes[1].element_type == "input"
+
+
+def test_screenshot_redactor_and_leakage_gate():
+    """Verify ScreenshotRedactor masks PII boxes, re-runs OCR, and blocks residual leaks."""
+    from visionagent.privacy.redaction import ScreenshotRedactor, TokenVault
+
+    TokenVault.get_instance().clear()
+    img = np.full((200, 400, 3), 255, dtype=np.uint8)
+    ocr_before = [
+        OCRRegion(text="Compose", box=[20, 20, 90, 30], confidence=0.98, region_type="button"),
+        OCRRegion(
+            text="Email alice@corp.com",
+            box=[40, 90, 200, 30],
+            confidence=0.97,
+            region_type="text",
+        ),
+    ]
+
+    def fake_post_ocr(arr: np.ndarray) -> list[OCRRegion]:
+        if arr[95:115, 45:230].mean() < 10.0:
+            return [OCRRegion(text="Compose", box=[20, 20, 90, 30], confidence=0.98)]
+        return ocr_before
+
+    redactor = ScreenshotRedactor(ocr_extractor=fake_post_ocr)
+    res = redactor.redact_and_verify(img, ocr_before)
+    assert res.passed is True
+    assert res.reason == "MASK_VERIFIED"
+    assert res.redacted_image is not None
+    assert np.all(res.redacted_image[95:115, 45:230] == 0)
+    assert any("[EMAIL_1]" in r.text for r in res.redacted_ocr_regions)
+
+    # Verify fail-closed when post-mask OCR still exposes raw PII
+    leaky_redactor = ScreenshotRedactor(ocr_extractor=lambda _arr: ocr_before)
+    res_fail = leaky_redactor.redact_and_verify(img, ocr_before)
+    assert res_fail.passed is False
+    assert res_fail.redacted_image is None
+
+
+def test_python_action_verifier_detects_screenshot_and_ocr_changes():
+    """Verify PythonActionVerifier detects visual screen changes and new OCR labels."""
+    verifier = PythonActionVerifier()
+    pre_ctx = SanitizedContext(
+        page_title="Inbox",
+        url_sanitized="https://mail.example.com",
+        elements=[SanitizedElement(id=1, type="button", label="Compose", bounds=[10, 10, 80, 30])],
+    )
+    prop = ActionProposal(
+        action=ActionKind.CLICK, element_id=1, confidence=0.9, reason="Click Compose"
+    )
+
+    pre_img = np.full((100, 100, 3), 255, dtype=np.uint8)
+    post_img = pre_img.copy()
+    post_img[20:70, 20:70] = 30  # Visual modal opened
+
+    rep = verifier.verify(
+        prop,
+        pre_ctx,
+        pre_ctx,
+        pre_image=pre_img,
+        post_image=post_img,
+        pre_ocr=[OCRRegion(text="Compose", box=[10, 10, 80, 30], confidence=0.95)],
+        post_ocr=[
+            OCRRegion(text="Compose", box=[10, 10, 80, 30], confidence=0.95),
+            OCRRegion(text="New Message", box=[20, 20, 60, 20], confidence=0.95),
+        ],
+    )
+    assert rep.is_verified is True
+    assert rep.pixel_change_ratio > 0.1
+    assert "New Message" in rep.new_ocr_texts

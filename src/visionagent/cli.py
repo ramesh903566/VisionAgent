@@ -19,8 +19,6 @@ from visionagent_api.schemas.reasoning import ReasoningRequest
 from visionagent_api.services.reasoning_service import ReasoningService
 
 from visionagent.boundary.sanitizer import ContextSanitizer
-from visionagent.orchestrator.agent import AgentOrchestrator
-from visionagent.orchestrator.tab_manager import TabManager
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -97,21 +95,26 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
-        TabManager.reset_instance()
-        AgentOrchestrator.reset_instance()
-        orch = AgentOrchestrator.get_instance()
-        task_id = str(uuid.uuid4())
-        orch.start_task(task_id=task_id, goal=args.task, target_tab_id=1)
-        prop = orch.step(task_id, demo_ctx, provider)
-        session = orch.get_session(task_id)
+        from visionagent.runner import run_sync
+
+        result = run_sync(
+            args.url,
+            args.task,
+            settings=settings,
+            confirm_sensitive=args.confirm_sensitive,
+        )
         out: dict[str, Any] = {
-            "ok": True,
-            "task_id": task_id,
-            "status": session.status.value if session else "unknown",
-            "proposal": prop.model_dump(mode="json"),
+            "ok": result.success,
+            "status": result.status,
+            "steps_taken": result.steps_taken,
+            "final_url": result.final_url,
+            "proposal": result.last_proposal.model_dump(mode="json")
+            if result.last_proposal
+            else None,
+            "error": result.error,
         }
         print(json.dumps(out))
-        return 0
+        return 0 if result.success else 1
 
     parser.print_help()
     return 0

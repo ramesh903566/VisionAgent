@@ -1,5 +1,15 @@
 export type NavigationTab = 'chat' | 'history' | 'tabs' | 'settings';
 
+export type WorkspaceMode = 'chat' | 'voice';
+
+export interface ActiveLlmInfo {
+  provider: string;
+  model: string;
+  connected: boolean;
+  operatingMode?: 'auto' | 'local_only' | 'cloud_assisted';
+  connectedProviders?: string[];
+}
+
 export type AgentPipelineStage = 'SEE' | 'PROTECT' | 'REASON' | 'ACT' | 'VERIFY';
 
 export type AgentStatus = 'Ready' | 'Seeing' | 'Protecting' | 'Reasoning' | 'Acting' | 'Verifying' | 'Paused' | 'Error';
@@ -18,6 +28,7 @@ export interface TargetTab {
   url: string;
   favicon?: string;
   isLocked?: boolean;
+  elementCount?: number;
 }
 
 export interface CapabilityItem {
@@ -58,6 +69,7 @@ export interface TaskSubmissionOptions {
   autoExecute?: boolean;
   multiStep?: boolean;
   limits?: OrchestrationLimits;
+  force?: boolean;
 }
 
 export type VoiceAgentLanguage =
@@ -92,48 +104,14 @@ export interface ActionCard {
 
 export type TaskStatus = 'Completed' | 'Paused' | 'Failed';
 
-export type DetailTabType = 'overview' | 'conversation' | 'actions' | 'results' | 'screenshots';
-
-export interface KeyResultItem {
-  id: string;
-  title: string;
-  tags: string[];
-  severity: 'High' | 'Medium' | 'Low';
-}
-
 export interface HistoryTaskItem {
   id: string;
   title: string;
   url: string;
-  siteType: 'github' | 'youtube' | 'portal' | 'globe' | 'doc';
   status: TaskStatus;
-  time: string;
-  dateGroup: 'Today' | 'Yesterday' | 'Sep 20, 2026' | string;
-  fullTimestamp: string;
-  summary: string;
-  metrics: {
-    issuesFound?: number;
-    highSeverity?: number;
-    completionTime: string;
-    taskSuccess: string;
-    piiRedacted?: number;
-  };
-  keyResults: KeyResultItem[];
-  targetTab: {
-    title: string;
-    url: string;
-    previewThumb?: string;
-  };
-  conversationSnippets?: {
-    role: 'user' | 'agent';
-    text: string;
-    time: string;
-  }[];
-  actionsTrace?: {
-    stage: AgentPipelineStage;
-    detail: string;
-    status: 'ok' | 'failed';
-  }[];
+  timestamp?: number;
+  time?: string;
+  fullTimestamp?: string;
 }
 
 export type TabStatusFilter = 'all' | 'active' | 'locked' | 'completed' | 'inactive';
@@ -166,10 +144,26 @@ export type SettingsCategory =
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
+export type StartupBehavior =
+  | 'Start fresh new chat'
+  | 'Resume last session'
+  | 'Open directly in Voice Live mode';
+
+export type DefaultInteractionMode = 'chat' | 'voice';
+
+export type AgentVoiceOption = 'Nova' | 'Orion' | 'Lyra';
+
+export type ResponseStyleOption = 'Balanced' | 'Concise' | 'Detailed';
+
 export interface UserSettings {
   theme: ThemeMode;
   language: string;
   startup: string;
+  defaultInteractionMode?: DefaultInteractionMode;
+  autoAttachActiveTab?: boolean;
+  agentVoice?: AgentVoiceOption;
+  autoReadChatResponses?: boolean;
+  responseStyle?: ResponseStyleOption;
   showWelcomeScreen: boolean;
   enableSounds: boolean;
   showNotifications: boolean;
@@ -185,15 +179,78 @@ export interface UserSettings {
 
 export type AgentModeOption = 'Balanced' | 'Fast' | 'Careful' | 'Custom';
 
+export type ActionPermissionLevel = 'ask_every' | 'smart_approval' | 'autonomous';
+
+export interface HighRiskConfirmations {
+  formSubmissionsAndLogins: boolean;
+  financialAndCheckout: boolean;
+  crossDomainNavigation: boolean;
+}
+
+export type PagePerceptionMode = 'dom_only' | 'hybrid_vision';
+
+export type ReasoningVisibility = 'collapsed' | 'expanded' | 'hidden';
+
+export interface SiteSpecificRules {
+  blockedDomains: string[];
+  allowedDomains: string[];
+}
+
 export interface AgentSettings {
   mode: AgentModeOption;
   model: string;
+  actionPermissionLevel: ActionPermissionLevel;
+  confirmations: HighRiskConfirmations;
+  perceptionMode: PagePerceptionMode;
+  visualHighlightOverlay: boolean;
+  autoScrollBelowFold: boolean;
+  maxStepsPerTask: number;
+  reasoningVisibility: ReasoningVisibility;
+  voiceLiveInterruptions: boolean;
+  siteRules: SiteSpecificRules;
   autoSelectTargetTab: boolean;
   confirmBeforeActions: boolean;
   takeScreenshotsDuringTask: boolean;
   verifyTaskCompletion: boolean;
   planningDepth: string;
   executionSpeed: string;
+}
+
+export type VisualMaskingMode = 'blur_and_redact' | 'strict_block';
+
+export type ProcessingBoundaryMode = 'local_only' | 'hybrid_cloud';
+
+export type RetentionMode = 'ephemeral' | 'session';
+
+export type VoiceListeningMode = 'push_to_talk' | 'continuous';
+
+export interface RedactionEntityFilters {
+  passwordsAuthTokens: true;
+  creditCardsFinancial: boolean;
+  emailPhone: boolean;
+  governmentIds: boolean;
+  apiKeysSecrets: boolean;
+}
+
+export interface AutoPauseCategoriesConfig {
+  bankingFinancial: boolean;
+  incognitoPrivate: boolean;
+  healthcareMedical: boolean;
+}
+
+export interface VoicePrivacyConfig {
+  listeningMode: VoiceListeningMode;
+  localSpeechToText: boolean;
+}
+
+export interface RedactionAuditEntry {
+  id: string;
+  timestamp: string;
+  domain: string;
+  categories: string[];
+  tokensMasked: number;
+  visualMaskingMode: VisualMaskingMode;
+  processingMode: ProcessingBoundaryMode;
 }
 
 export interface SensitiveDataTypesConfig {
@@ -210,6 +267,13 @@ export interface PrivacySecuritySettings {
   processScreenshotsLocally: boolean;
   sendOnlyRedactedToAI: boolean;
   sensitiveTypes: SensitiveDataTypesConfig;
+  entityFilters: RedactionEntityFilters;
+  visualMaskingMode: VisualMaskingMode;
+  processingMode: ProcessingBoundaryMode;
+  retentionMode: RetentionMode;
+  autoPauseCategories: AutoPauseCategoriesConfig;
+  excludedDomains: string[];
+  voicePrivacy: VoicePrivacyConfig;
   requireConfirmation: boolean;
   blockHarmfulActions: boolean;
   sandboxInteractions: boolean;
@@ -221,11 +285,15 @@ export type IntegrationProviderId =
   | 'anthropic'
   | 'groq'
   | 'together'
-  | 'ollama';
+  | 'ollama'
+  | 'custom';
+
+export type IntegrationKeySource = 'backend_env' | 'browser_storage';
 
 export interface IntegrationProvider {
   id: IntegrationProviderId;
   name: string;
+  capabilityTag?: string;
   isConnected: boolean;
   activeModel: string;
   availableModels: string[];
@@ -315,6 +383,7 @@ export interface OCRRegion {
 export interface CaptureScreenshotResult {
   ok: boolean;
   screenshot?: ImagePayload;
+  isSimulated?: boolean;
   code?: string;
   error?: string;
 }
@@ -623,6 +692,8 @@ export function toSanitizedContext(snapshot: PerceptionSnapshot): SanitizedConte
 
 export type ExtensionMessage =
   | { type: 'PING' }
+  | { type: 'CLEAR_PERCEPTION_CACHE' }
+  | { type: 'CLEAR_LOCAL_VAULT' }
   | { type: 'CHECK_BACKEND_HEALTH'; payload?: { baseUrl?: string } }
   | { type: 'GET_CAPABILITIES'; payload?: { baseUrl?: string } }
   | {
@@ -643,10 +714,11 @@ export type ExtensionMessage =
         getConsent?: () => boolean;
         screenshot?: ImagePayload;
         criteria?: TaskSuccessCriterion[];
+        agentSettings?: Partial<AgentSettings>;
       };
     }
   | { type: 'CAPTURE_SCREENSHOT'; payload: { tabId?: number } }
-  | { type: 'INSPECT_PAGE'; payload?: { tabId?: number } }
+  | { type: 'INSPECT_PAGE'; payload?: { tabId?: number; autoScrollBelowFold?: boolean } }
   | {
       type: 'HIGHLIGHT_ELEMENT';
       payload: { tabId?: number; elementId: number; label?: string };
@@ -662,6 +734,7 @@ export type ExtensionMessage =
         snapshotId: string;
         generationId: number;
         userConfirmed?: boolean;
+        highlightOverlay?: boolean;
       };
     }
   | {
@@ -717,7 +790,11 @@ export type ExtensionMessage =
   | { type: 'UPDATE_DUAL_MODEL_PREFS'; payload: Partial<DualModelPreferences> }
   | {
       type: 'TEST_PROVIDER_CONNECTION';
-      payload: { provider: 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'rule'; model?: string };
+      payload: {
+        provider: 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'rule';
+        model?: string;
+        baseUrl?: string;
+      };
     }
   | {
       type: 'START_ORCHESTRATION';
@@ -729,6 +806,7 @@ export type ExtensionMessage =
         limits?: Partial<OrchestrationLimits>;
         isMock?: boolean;
         autoExecute?: boolean;
+        agentSettings?: Partial<AgentSettings>;
       };
     }
   | { type: 'PAUSE_ORCHESTRATION'; payload: { taskId: string } }
@@ -857,6 +935,7 @@ export interface OrchestratorSession {
   localPrivacyModel?: string;
   fallbackUsed?: boolean;
   fallbackReason?: string | null;
+  agentSettings?: AgentSettings;
   error?: string;
 }
 

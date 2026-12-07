@@ -169,4 +169,27 @@ describe('Real Live Backend HTTP Integration Test', () => {
     expect(result.executionStatus).toBe('PRIVACY_REJECTED');
     expect(result.error).toBe('PRIVACY_VIOLATION');
   });
+
+  it('performs real HTTP POST /v1/perceive/local visual detection, OCR, and leakage gate check', async () => {
+    const samplePngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAfUlEQVR4nNXOMREAIADEsFL/dn9HBAPXKMjZRpnESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZzESZy/A68uywwDXzN02MoAAAAASUVORK5CYII=';
+    const res = await client.perceiveLocal({
+      screenshot: {
+        mime_type: 'image/png',
+        data_base64: samplePngBase64,
+        width: 64,
+        height: 64,
+        tab_id: 'tab-1',
+        generation: 1,
+      },
+      elements: [{ id: 1, type: 'button', label: 'Compose', value: null, bounds: [4, 4, 40, 20] }],
+    });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.ok).toBe(true);
+      expect(res.data.leakage_gate_passed).toBe(true);
+      expect(res.data.elements.length).toBeGreaterThanOrEqual(1);
+    }
+  });
 });

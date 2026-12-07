@@ -1,39 +1,41 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  MessageSquare,
   Clock,
   LayoutGrid,
   Settings,
-  ChevronLeft,
-  ChevronRight,
   Plus,
   ShieldCheck,
   ChevronRight as ChevronRightSmall,
   GraduationCap,
   Globe,
   Eye,
+  X,
 } from 'lucide-react';
-import { NavigationTab, PinnedTab } from '@/shared/types';
+import { HistoryTaskItem, NavigationTab, PinnedTab } from '@/shared/types';
 
 interface SidebarProps {
+  isOpen: boolean;
+  onClose: () => void;
   activeNav: NavigationTab;
   onSelectNav: (tab: NavigationTab) => void;
+  onNewSession: () => void;
+  historyItems?: HistoryTaskItem[];
   pinnedTabs: PinnedTab[];
   onSelectPinnedTab: (tabId: string) => void;
   onOpenPrivacyModal?: () => void;
-  onAddPinnedTab?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  isOpen,
+  onClose,
   activeNav,
   onSelectNav,
+  onNewSession,
+  historyItems = [],
   pinnedTabs,
   onSelectPinnedTab,
   onOpenPrivacyModal,
-  onAddPinnedTab,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
-
   const renderSiteIcon = (type: PinnedTab['iconType']) => {
     switch (type) {
       case 'github':
@@ -69,161 +71,193 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside
-      className={`app-sidebar relative flex flex-col justify-between h-full bg-[#0d0f15]/95 border-r border-white/[0.06] transition-[width,padding] duration-200 z-20 shrink-0 ${
-        collapsed ? 'w-16 px-2 py-3' : 'w-60 p-3.5'
-      }`}
-    >
-      {/* Top Header & Navigation */}
-      <div className="flex flex-col min-h-0">
-        <div className="flex items-center justify-between pb-4 pt-0.5 px-1">
-          <div className="flex items-center gap-2.5 overflow-hidden">
-            {/* VisionAgent concentric circle logo from reference */}
-            <Eye className="w-5 h-5 text-ivory-100 shrink-0" aria-hidden="true" />
-            {!collapsed && (
-              <span className="font-medium text-sm text-ivory-100 font-sans">
+    <>
+      {isOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/50"
+          onClick={onClose}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        aria-label="Session and Navigation Drawer"
+        className={`app-drawer-left fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] flex flex-col justify-between h-full bg-[#0d0f15] border-r border-white/[0.06] p-4 transition-transform duration-200 ease-out ${
+          isOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        {/* Top Header & Navigation */}
+        <div className="flex flex-col min-h-0 flex-1 overflow-y-auto">
+          <div className="flex items-center justify-between pb-4 pt-0.5 px-1">
+            <div className="flex items-center gap-2.5 overflow-hidden">
+              <Eye className="w-5 h-5 text-gold-light shrink-0" aria-hidden="true" />
+              <span className="font-semibold text-sm text-ivory-100 font-sans">
                 VisionAgent
               </span>
-            )}
-          </div>
-
-          <button
-            onClick={() => setCollapsed(!collapsed)}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="min-h-10 min-w-10 flex items-center justify-center rounded-lg hover:bg-white/5 text-ivory-muted/70 hover:text-ivory-200 transition-colors"
-          >
-            {collapsed ? (
-              <ChevronRight className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronLeft className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-
-        {/* Primary Navigation */}
-        <nav className="space-y-1" aria-label="Main Navigation">
-          <button
-            onClick={() => onSelectNav('chat')}
-            className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
-              activeNav === 'chat'
-                ? 'bg-gold/15 text-gold-light border border-gold/25'
-                : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
-            }`}
-          >
-            <MessageSquare
-              className={`w-4 h-4 shrink-0 ${
-              activeNav === 'chat' ? 'text-gold-light' : 'text-ivory-muted'
-              }`}
-            />
-            {!collapsed && <span className="font-semibold">Chat</span>}
-          </button>
-
-          <button
-            onClick={() => onSelectNav('history')}
-            className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
-              activeNav === 'history'
-                ? 'bg-gold/15 text-gold-light border border-gold/25'
-                : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
-            }`}
-          >
-            <Clock
-              className={`w-4 h-4 shrink-0 ${
-              activeNav === 'history' ? 'text-gold-light' : 'text-ivory-muted'
-              }`}
-            />
-            {!collapsed && <span className={activeNav === 'history' ? 'font-semibold' : ''}>History</span>}
-          </button>
-
-          <button
-            onClick={() => onSelectNav('tabs')}
-            className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
-              activeNav === 'tabs'
-                ? 'bg-gold/15 text-gold-light border border-gold/25'
-                : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
-            }`}
-          >
-            <LayoutGrid
-              className={`w-4 h-4 shrink-0 ${
-              activeNav === 'tabs' ? 'text-gold-light' : 'text-ivory-muted'
-              }`}
-            />
-            {!collapsed && <span className={activeNav === 'tabs' ? 'font-semibold' : ''}>Tabs</span>}
-          </button>
-
-          <button
-            onClick={() => onSelectNav('settings')}
-            className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
-              activeNav === 'settings'
-                ? 'bg-gold/15 text-gold-light border border-gold/25'
-                : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
-            }`}
-          >
-            <Settings
-              className={`w-4 h-4 shrink-0 ${
-              activeNav === 'settings' ? 'text-gold-light' : 'text-ivory-muted'
-              }`}
-            />
-            {!collapsed && <span className={activeNav === 'settings' ? 'font-semibold' : ''}>Settings</span>}
-          </button>
-        </nav>
-
-        {/* Connected Sites Section */}
-        {!collapsed && (
-          <div className="mt-4 pt-1">
-            <div className="flex items-center justify-between text-xs font-medium text-ivory-muted px-1 mb-2">
-              <span>Connected</span>
-              <button
-                onClick={onAddPinnedTab}
-                title="Add tab"
-                className="hover:text-ivory-200 p-0.5 rounded transition-colors"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
             </div>
 
-            <div className="space-y-0.5">
-              {pinnedTabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => onSelectPinnedTab(tab.id)}
-                  className={`w-full min-h-11 flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition-colors group ${
-                    tab.isActive
-                      ? 'bg-white/[0.06] border border-white/10'
-                      : 'hover:bg-white/[0.03]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {renderSiteIcon(tab.iconType)}
-                    <div className="truncate">
-                      <div className="text-xs font-medium text-ivory-100 group-hover:text-white truncate">
-                        {tab.title}
-                      </div>
-                      <div className="text-[10px] text-ivory-muted/60 truncate">
-                        {tab.url}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Hide navigation drawer"
+              title="Hide navigation"
+              className="min-h-9 min-w-9 flex items-center justify-center rounded-lg hover:bg-white/5 text-ivory-muted hover:text-ivory-100 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Primary Action: New Session */}
+          <button
+            type="button"
+            onClick={() => {
+              onNewSession();
+              onClose();
+            }}
+            className="w-full min-h-10 mb-4 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-ivory-100 font-medium text-sm transition-colors"
+          >
+            <Plus className="w-4 h-4 text-gold-light shrink-0" />
+            <span>New Session</span>
+          </button>
+
+          {/* Navigation Links (Deduplicated: History, Tabs, Settings) */}
+          <nav className="space-y-1" aria-label="Main Navigation">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectNav('history');
+                onClose();
+              }}
+              className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
+                activeNav === 'history'
+                  ? 'bg-gold/15 text-gold-light border border-gold/25'
+                  : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
+              }`}
+            >
+              <Clock
+                className={`w-4 h-4 shrink-0 ${
+                  activeNav === 'history' ? 'text-gold-light' : 'text-ivory-muted'
+                }`}
+              />
+              <span>History</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSelectNav('tabs');
+                onClose();
+              }}
+              className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
+                activeNav === 'tabs'
+                  ? 'bg-gold/15 text-gold-light border border-gold/25'
+                  : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
+              }`}
+            >
+              <LayoutGrid
+                className={`w-4 h-4 shrink-0 ${
+                  activeNav === 'tabs' ? 'text-gold-light' : 'text-ivory-muted'
+                }`}
+              />
+              <span>Tabs</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSelectNav('settings');
+                onClose();
+              }}
+              className={`w-full min-h-10 flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
+                activeNav === 'settings'
+                  ? 'bg-gold/15 text-gold-light border border-gold/25'
+                  : 'text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04]'
+              }`}
+            >
+              <Settings
+                className={`w-4 h-4 shrink-0 ${
+                  activeNav === 'settings' ? 'text-gold-light' : 'text-ivory-muted'
+                }`}
+              />
+              <span>Settings</span>
+            </button>
+          </nav>
+
+          {/* Recent Sessions */}
+          {historyItems.length > 0 && (
+            <div className="mt-5 pt-3 border-t border-white/[0.06]">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-ivory-muted/70 px-1 mb-2">
+                Recent Sessions
+              </div>
+              <div className="space-y-1">
+                {historyItems.slice(0, 4).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectNav('history');
+                      onClose();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-xs text-ivory-muted hover:text-ivory-100 hover:bg-white/[0.04] transition-colors"
+                  >
+                    <Clock className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                    <span className="truncate">{item.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {pinnedTabs.length > 0 && (
+            <div className="mt-5 pt-3 border-t border-white/[0.06]">
+              <div className="text-xs font-medium text-ivory-muted px-1 mb-2">
+                Browser tabs
+              </div>
+              <div className="space-y-0.5">
+                {pinnedTabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => onSelectPinnedTab(tab.id)}
+                    className={`w-full min-h-10 flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition-colors group ${
+                      tab.isActive
+                        ? 'bg-white/[0.06] border border-white/10'
+                        : 'hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {renderSiteIcon(tab.iconType)}
+                      <div className="truncate">
+                        <div className="text-xs font-medium text-ivory-100 group-hover:text-white truncate">
+                          {tab.title}
+                        </div>
+                        <div className="text-[10px] text-ivory-muted/60 truncate">
+                          {tab.url}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="shrink-0 pl-1.5">
-                    {tab.isActive ? (
-                      <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#10b981] shadow-[0_0_6px_#10b981]" />
-                    ) : (
-                      <span className="inline-block w-1.5 h-1.5 rounded-full bg-white/20" />
-                    )}
-                  </div>
-                </button>
-              ))}
+                    <div className="shrink-0 pl-1.5">
+                      {tab.isActive ? (
+                        <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#10b981]" />
+                      ) : (
+                        <span className="inline-block w-1.5 h-1.5 rounded-full bg-white/20" />
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
 
-      {/* Bottom: Privacy Protected Card */}
-      {!collapsed ? (
+        {/* Bottom: Privacy Protected Card */}
         <button
           type="button"
-          onClick={onOpenPrivacyModal}
-          className="mt-3 min-h-11 w-full p-2.5 rounded-xl bg-[#121620]/90 border border-white/[0.07] hover:border-white/15 cursor-pointer transition-colors flex items-center justify-between group shrink-0 text-left"
+          onClick={() => {
+            onClose();
+            onOpenPrivacyModal?.();
+          }}
+          className="mt-3 min-h-11 w-full p-2.5 rounded-xl bg-[#121620] border border-white/[0.07] hover:border-white/15 cursor-pointer transition-colors flex items-center justify-between group shrink-0 text-left"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-6 h-6 rounded-lg bg-gold/10 border border-gold/25 flex items-center justify-center shrink-0 text-gold-light">
@@ -240,17 +274,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <ChevronRightSmall className="w-3.5 h-3.5 text-ivory-muted/60 group-hover:text-ivory-200 shrink-0 ml-1" />
         </button>
-      ) : (
-        <button
-          type="button"
-          onClick={onOpenPrivacyModal}
-          title="Privacy Protected: Your data stays on this device"
-          aria-label="Privacy protected: your data stays on this device"
-          className="w-10 h-10 mx-auto rounded-xl bg-gold/10 border border-gold/25 flex items-center justify-center text-ivory-200 cursor-pointer hover:bg-gold/20 transition-colors shrink-0"
-        >
-          <ShieldCheck className="w-4 h-4" />
-        </button>
-      )}
-    </aside>
+      </aside>
+    </>
   );
 };

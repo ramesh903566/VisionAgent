@@ -9,6 +9,7 @@ import { DOMPerceiver } from './dom-perceiver';
 import { AgentOverlay } from './agent-overlay';
 import { ActionExecutor } from './action-executor';
 import { ActionVerifier } from './action-verifier';
+import { TokenVault } from '../shared/privacy-pipeline';
 import { ExtensionMessage, PerceptionResult, PerceptionSnapshot } from '../shared/types';
 
 let currentSnapshot: PerceptionSnapshot | null = null;
@@ -31,9 +32,17 @@ export function handleContentMessage(
         return false;
       }
 
+      case 'CLEAR_LOCAL_VAULT': {
+        TokenVault.getInstance().clear();
+        currentSnapshot = null;
+        sendResponse({ success: true });
+        return false;
+      }
+
       case 'INSPECT_PAGE': {
         const tabId = message.payload?.tabId ?? 0;
-        const snapshot = DOMPerceiver.captureSnapshot(tabId, document);
+        const viewportOnly = message.payload?.autoScrollBelowFold === false;
+        const snapshot = DOMPerceiver.captureSnapshot(tabId, document, { viewportOnly });
         currentSnapshot = snapshot;
 
         const response: PerceptionResult = {
@@ -65,7 +74,7 @@ export function handleContentMessage(
       }
 
       case 'EXECUTE_ACTION': {
-        const { proposal, snapshotId, userConfirmed } = message.payload;
+        const { proposal, snapshotId, userConfirmed, highlightOverlay } = message.payload;
         if (!currentSnapshot || currentSnapshot.snapshotId !== snapshotId) {
           sendResponse({
             success: false,
@@ -81,12 +90,19 @@ export function handleContentMessage(
 
         ActionExecutor.executeAction(proposal, currentSnapshot, { userConfirmed })
           .then((result) => {
-            if (result.success && proposal.element_id !== undefined && proposal.element_id !== null) {
+            if (
+              highlightOverlay !== false &&
+              result.success &&
+              proposal.element_id !== undefined &&
+              proposal.element_id !== null
+            ) {
               const el = currentSnapshot?.elements.find((e) => e.id === proposal.element_id);
               if (el?.bbox) {
                 AgentOverlay.highlight(el.bbox, `Executed: ${proposal.action.toUpperCase()}`);
                 setTimeout(() => AgentOverlay.clear(), 1500);
               }
+            } else if (highlightOverlay === false) {
+              AgentOverlay.clear();
             }
             sendResponse(result);
           })

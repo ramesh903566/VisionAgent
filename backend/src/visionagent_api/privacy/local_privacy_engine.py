@@ -146,6 +146,7 @@ class LocalPrivacyEngine:
                 inspection_id=inspection_id,
                 local_llm_model=self.model,
                 local_llm_verified=False,
+                local_llm_safe=False,
                 deterministic_verified=True,
                 safe_for_cloud=False,
                 prompt_injection_detected=prompt_injection,
@@ -183,6 +184,20 @@ class LocalPrivacyEngine:
                     )
                 )
 
+        if not llm_safe:
+            violations.append(
+                PrivacyViolation(
+                    code="LOCAL_LLM_UNSAFE_FOR_CLOUD",
+                    category="LOCAL_PRIVACY_MODEL",
+                    location="local_privacy_engine",
+                    severity="critical",
+                    message=str(
+                        llm_assessment.get("explanation")
+                        or "Local Ollama privacy inspector marked request unsafe for cloud."
+                    ),
+                )
+            )
+
         # Deterministic checks ALWAYS take precedence: safe_for_cloud requires BOTH local LLM & deterministic safety
         combined_safe = (
             ollama_ok
@@ -203,6 +218,7 @@ class LocalPrivacyEngine:
             inspection_id=inspection_id,
             local_llm_model=self.model,
             local_llm_verified=True,
+            local_llm_safe=llm_safe,
             deterministic_verified=True,
             safe_for_cloud=combined_safe,
             prompt_injection_detected=prompt_injection,
@@ -261,7 +277,43 @@ class LocalPrivacyEngine:
                 explanation="Running locally via Ollama; external cloud processing is disabled.",
             )
 
-        # 3. Independent explicit consent for sanitized text context
+        # 3. Block if local Ollama privacy model marked request unsafe or prompt injection detected
+        if inspection.prompt_injection_detected:
+            return PrivacyDecision(
+                inspection_id=inspection.inspection_id,
+                permitted_for_cloud=False,
+                text_context_permitted=False,
+                screenshot_permitted=False,
+                route_mode="blocked",
+                reason_code="PROMPT_INJECTION_BLOCKED",
+                explanation="Blocked: Prompt injection detected during local privacy inspection.",
+            )
+
+        if not inspection.local_llm_safe:
+            return PrivacyDecision(
+                inspection_id=inspection.inspection_id,
+                permitted_for_cloud=False,
+                text_context_permitted=False,
+                screenshot_permitted=False,
+                route_mode="blocked",
+                reason_code="LOCAL_PRIVACY_MODEL_REJECTED",
+                explanation="Blocked: Mandatory local Ollama privacy model determined request is unsafe for cloud transmission.",
+            )
+
+        # If inspection.safe_for_cloud is False and no post-sanitization verification list was supplied,
+        # fail closed rather than assuming safety.
+        if not inspection.safe_for_cloud and post_sanitize_violations is None:
+            return PrivacyDecision(
+                inspection_id=inspection.inspection_id,
+                permitted_for_cloud=False,
+                text_context_permitted=False,
+                screenshot_permitted=False,
+                route_mode="blocked",
+                reason_code="LOCAL_INSPECTION_UNSAFE",
+                explanation="Blocked: Local privacy inspection did not clear request for cloud processing.",
+            )
+
+        # 4. Independent explicit consent for sanitized text context
         if text_consent is not True:
             return PrivacyDecision(
                 inspection_id=inspection.inspection_id,
@@ -273,7 +325,7 @@ class LocalPrivacyEngine:
                 explanation="Blocked: User consent for remote sanitized text processing is not enabled.",
             )
 
-        # 4. Block if unresolved post-sanitization leaks remain
+        # 5. Block if unresolved post-sanitization leaks remain
         if post_sanitize_violations:
             return PrivacyDecision(
                 inspection_id=inspection.inspection_id,
@@ -285,7 +337,7 @@ class LocalPrivacyEngine:
                 explanation=f"Blocked: Unresolved privacy violation ({post_sanitize_violations[0].code}) remained after sanitization.",
             )
 
-        # 5. Screenshot permission is strictly independent of text permission
+        # 6. Screenshot permission is strictly independent of text permission
         shot_allowed = (
             screenshot_consent is True
             and has_screenshot

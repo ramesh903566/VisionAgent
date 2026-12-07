@@ -66,3 +66,14 @@ Test:
 
 ## 5. Reporting
 Use held-out test sites/layouts. Report failures and limitations. Internal engineering targets must be clearly labeled as internal targets, not official SIH requirements.
+
+## 6. Executed Benchmark Suite & Artifacts (`eval/`)
+Run the reproducible Playwright Chromium benchmark and DOM-baseline comparison via:
+```bash
+PYTHONPATH=src:backend/src .venv/bin/python eval/run_benchmark.py
+```
+Outputs generated in `eval/`:
+- `eval/results/benchmark_results.json` — T1–T9 pass/fail matrix, stage-by-stage latency (`capture_ms`, `detect_ms`, `ocr_ms`, `privacy_ms`, `reason_ms`, `execute_ms`, `verify_ms`), grounding accuracy, PII precision/recall, residual leakage rate, prompt-injection block rate, peak RAM, CPU %, and repeated VisionAgent vs. DOM-selector baseline trials.
+- `eval/results/REPORT.md` — Summary evaluation report.
+- `eval/charts/visionagent_vs_dom_baseline.png` & `eval/charts/latency_breakdown.png` — Visual comparison charts.
+- `eval/artifacts/gmail_demo/gmail_original_capture.png` & `gmail_after_pii_redaction.png` — Original browser capture and post-OCR-redaction screenshot from the Gmail-style compose demonstration.

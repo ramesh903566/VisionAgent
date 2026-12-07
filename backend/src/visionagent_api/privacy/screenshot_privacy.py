@@ -254,3 +254,63 @@ class ScreenshotPrivacyProcessor:
             return False, None, "POST_MASK_VERIFICATION_FAILED"
 
         return True, masked_payload, "MASK_VERIFIED"
+
+    def detect_and_mask_pii(
+        self,
+        payload: ImagePayload,
+        has_secret_fn: Callable[[str], bool],
+        extra_sensitive_boxes: list[list[int] | None] | None = None,
+    ) -> tuple[bool, ImagePayload | None, list[OCRTextBox], int, str]:
+        """Run OCR on screenshot, locate sensitive text boxes, mask + re-run OCR + leakage gate.
+
+        Returns (ok, masked_payload_or_none, clean_ocr_boxes, masked_count, reason_code).
+        Fail-closed if any sensitive box lacks valid coordinates or post-mask OCR still finds PII.
+        """
+        try:
+            img_np = self.decode_image(payload)
+        except (ValueError, OSError):
+            return False, None, [], 0, "SCREENSHOT_DECODE_FAILED"
+
+        img_h, img_w = img_np.shape[:2]
+        declared_w = payload.width if payload.width > 0 else img_w
+        declared_h = payload.height if payload.height > 0 else img_h
+        inv_scale_x = declared_w / float(img_w) if img_w > 0 else 1.0
+        inv_scale_y = declared_h / float(img_h) if img_h > 0 else 1.0
+
+        try:
+            ocr_boxes = self.extract_ocr(img_np)
+        except (RuntimeError, ValueError, OSError):
+            return False, None, [], 0, "OCR_INSPECTION_FAILED"
+
+        boxes_to_mask: list[list[int] | None] = list(extra_sensitive_boxes or [])
+        for item in ocr_boxes:
+            if has_secret_fn(item.text):
+                if not item.box or len(item.box) != 4 or item.box[2] <= 0 or item.box[3] <= 0:
+                    return False, None, [], 0, "OCR_SECRET_MISSING_COORDS"
+                # Convert bitmap pixel coords to declared viewport space for mask_and_verify
+                bx, by, bw, bh = item.box
+                pad = 2
+                vx = max(0, int((bx - pad) * inv_scale_x))
+                vy = max(0, int((by - pad) * inv_scale_y))
+                vw = max(1, int((bw + 2 * pad) * inv_scale_x + 0.999))
+                vh = max(1, int((bh + 2 * pad) * inv_scale_y + 0.999))
+                boxes_to_mask.append([vx, vy, vw, vh])
+
+        if not boxes_to_mask:
+            return True, payload, ocr_boxes, 0, "NO_PII_DETECTED"
+
+        ok, masked_payload, code = self.mask_and_verify(payload, boxes_to_mask, has_secret_fn)
+        if not ok or masked_payload is None:
+            return False, None, [], len(boxes_to_mask), code
+
+        try:
+            redecoded_np = self.decode_image(masked_payload)
+            post_ocr_boxes = self.extract_ocr(redecoded_np)
+        except (RuntimeError, ValueError, OSError):
+            return False, None, [], len(boxes_to_mask), "POST_MASK_VERIFICATION_FAILED"
+
+        for item in post_ocr_boxes:
+            if has_secret_fn(item.text):
+                return False, None, [], len(boxes_to_mask), "POST_MASK_OCR_SECRET_REMAINS"
+
+        return True, masked_payload, post_ocr_boxes, len(boxes_to_mask), "MASK_VERIFIED"

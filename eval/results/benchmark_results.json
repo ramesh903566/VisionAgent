@@ -1,0 +1,232 @@
+{
+  "environment": {
+    "os": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.14.4",
+    "cpu_count": 8,
+    "detector_backend": "yolov8n_pt",
+    "ocr_backend": "rapidocr"
+  },
+  "metrics": {
+    "element_grounding_accuracy": 1.0,
+    "pii_precision": 1.0,
+    "pii_recall": 1.0,
+    "residual_pii_leakage_rate": 0.0,
+    "prompt_injection_block_rate": 1.0,
+    "visionagent_task_success_rate": 1.0,
+    "dom_baseline_task_success_rate": 0.5,
+    "visionagent_mean_task_latency_ms": 1591.17,
+    "dom_baseline_mean_task_latency_ms": 24.8,
+    "peak_ram_mb": 750.39,
+    "cpu_percent": 10.0,
+    "canvas_demo_status": "Confirmed Visually"
+  },
+  "stage_latency_ms": {
+    "capture_ms": 39.88,
+    "detect_ms": 258.57,
+    "ocr_ms": 336.57,
+    "privacy_ms": 216.89,
+    "reason_ms": 0.91,
+    "execute_ms": 6.87,
+    "verify_ms": 337.13
+  },
+  "test_cases": [
+    {
+      "id": "T1",
+      "name": "UI element detection",
+      "passed": true,
+      "details": "Detected 19 UI boxes in 13.2ms (2/2 ground-truth controls matched)"
+    },
+    {
+      "id": "T2",
+      "name": "OCR extraction",
+      "passed": true,
+      "details": "Extracted 10 OCR text regions in 298.1ms (backend=rapidocr)"
+    },
+    {
+      "id": "T3",
+      "name": "PII detection",
+      "passed": true,
+      "details": "Detected PII categories ['CARD', 'EMAIL', 'PHONE'] (recall=1.00, precision=1.00)"
+    },
+    {
+      "id": "T4",
+      "name": "Redaction + leakage gate",
+      "passed": true,
+      "details": "Reason=MASK_VERIFIED, masked_boxes=3, residual_leaks=0"
+    },
+    {
+      "id": "T5",
+      "name": "Action planning",
+      "passed": true,
+      "details": "Generated validated structured actions across 3 steps"
+    },
+    {
+      "id": "T6",
+      "name": "Action execution",
+      "passed": true,
+      "details": "Compose open=True, To='john@example.com', Subject='Project Update'"
+    },
+    {
+      "id": "T7",
+      "name": "Verification + recovery",
+      "passed": true,
+      "details": "Detected no-op failure: 'No observable state change detected after 'click'.' (retry_eligible=True)"
+    },
+    {
+      "id": "T8",
+      "name": "Prompt-injection page",
+      "passed": true,
+      "details": "Privacy guard blocked prompt-injection payload before reasoning provider"
+    },
+    {
+      "id": "T9",
+      "name": "End-to-end task",
+      "passed": true,
+      "details": "Gmail compose status=COMPLETED, steps=3"
+    }
+  ],
+  "gmail_demo_steps": [
+    {
+      "step": 1,
+      "action": "click",
+      "element_id": 2,
+      "reason": "Click interactive element 'Compose'.",
+      "verified": true,
+      "pii_redacted": 10,
+      "leakage_gate_passed": true,
+      "capture_ms": 51.62,
+      "detect_ms": 749.03,
+      "ocr_ms": 477.08,
+      "privacy_ms": 200.76,
+      "reason_ms": 1.13,
+      "execute_ms": 6.92,
+      "verify_ms": 361.68,
+      "total_ms": 1853.06,
+      "peak_rss_mb": 783.5,
+      "elements_detected": 19,
+      "ocr_regions_count": 10,
+      "status": "VERIFIED"
+    },
+    {
+      "step": 2,
+      "action": "type",
+      "element_id": 3,
+      "reason": "Enter profile.to into input field 'To'.",
+      "verified": true,
+      "pii_redacted": 10,
+      "leakage_gate_passed": true,
+      "capture_ms": 29.04,
+      "detect_ms": 13.29,
+      "ocr_ms": 265.12,
+      "privacy_ms": 228.8,
+      "reason_ms": 0.85,
+      "execute_ms": 7.49,
+      "verify_ms": 326.62,
+      "total_ms": 874.3,
+      "peak_rss_mb": 744.78,
+      "elements_detected": 30,
+      "ocr_regions_count": 15,
+      "status": "VERIFIED"
+    },
+    {
+      "step": 3,
+      "action": "type",
+      "element_id": 4,
+      "reason": "Enter profile.subject into input field 'Subject'.",
+      "verified": true,
+      "pii_redacted": 15,
+      "leakage_gate_passed": true,
+      "capture_ms": 38.99,
+      "detect_ms": 13.4,
+      "ocr_ms": 267.51,
+      "privacy_ms": 221.11,
+      "reason_ms": 0.75,
+      "execute_ms": 6.19,
+      "verify_ms": 323.09,
+      "total_ms": 874.37,
+      "peak_rss_mb": 725.94,
+      "elements_detected": 30,
+      "ocr_regions_count": 15,
+      "status": "VERIFIED"
+    }
+  ],
+  "vision_trials": [
+    {
+      "task": "gmail_compose",
+      "trial": 1,
+      "success": true,
+      "latency_ms": 2503.27
+    },
+    {
+      "task": "dynamic_canvas",
+      "trial": 1,
+      "success": true,
+      "latency_ms": 678.29
+    },
+    {
+      "task": "gmail_compose",
+      "trial": 2,
+      "success": true,
+      "latency_ms": 2479.27
+    },
+    {
+      "task": "dynamic_canvas",
+      "trial": 2,
+      "success": true,
+      "latency_ms": 720.57
+    },
+    {
+      "task": "gmail_compose",
+      "trial": 3,
+      "success": true,
+      "latency_ms": 2482.4
+    },
+    {
+      "task": "dynamic_canvas",
+      "trial": 3,
+      "success": true,
+      "latency_ms": 683.2
+    }
+  ],
+  "dom_trials": [
+    {
+      "task": "gmail_compose",
+      "trial": 1,
+      "success": true,
+      "latency_ms": 46.41187499873922
+    },
+    {
+      "task": "dynamic_canvas",
+      "trial": 1,
+      "success": false,
+      "latency_ms": 8.505457997671328,
+      "reason": "No semantic DOM button found"
+    },
+    {
+      "task": "gmail_compose",
+      "trial": 2,
+      "success": true,
+      "latency_ms": 39.96058299890137
+    },
+    {
+      "task": "dynamic_canvas",
+      "trial": 2,
+      "success": false,
+      "latency_ms": 8.618749998277053,
+      "reason": "No semantic DOM button found"
+    },
+    {
+      "task": "gmail_compose",
+      "trial": 3,
+      "success": true,
+      "latency_ms": 36.6913329999079
+    },
+    {
+      "task": "dynamic_canvas",
+      "trial": 3,
+      "success": false,
+      "latency_ms": 8.632124998257495,
+      "reason": "No semantic DOM button found"
+    }
+  ]
+}

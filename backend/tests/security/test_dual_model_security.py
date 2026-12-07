@@ -860,6 +860,7 @@ async def test_no_legacy_service_or_reference_reasoner_can_call_cloud_directly()
     """ReasoningService, LLMReasoner, and VLMReasoner cannot call a cloud provider without DualModelOrchestrator."""
     from visionagent.reasoning.llm import LLMReasoner
     from visionagent.reasoning.vlm import VLMReasoner
+
     from visionagent_api.services.reasoning_service import ReasoningService
 
     settings = Settings(
@@ -885,3 +886,88 @@ async def test_no_legacy_service_or_reference_reasoner_can_call_cloud_directly()
     vlm = VLMReasoner(settings=settings)
     with pytest.raises(ProviderUnavailableError):
         await vlm.reason_multimodal(_make_request())
+
+
+@pytest.mark.asyncio
+async def test_local_llm_safe_for_cloud_false_blocks_cloud_transmission() -> None:
+    """When Model A returns safe_for_cloud=False (even without injection/regex hits), cloud MUST be blocked."""
+    settings = Settings(
+        dual_model_enabled=True,
+        operating_mode="cloud_assisted",
+        cloud_provider="gemini",
+        gemini_api_key="test-key",
+        allow_cloud_text_context=True,
+    )
+    unsafe_ollama = _mock_ollama_client(
+        inspection_json={
+            "safe_for_cloud": False,
+            "prompt_injection_detected": False,
+            "sensitive_categories": ["FINANCIAL_CONTEXT"],
+            "sensitive_element_ids": [1],
+            "explanation": "Context contains sensitive financial account workflow.",
+        }
+    )
+    engine = LocalPrivacyEngine(settings, http_client=unsafe_ollama)
+    cloud = _FakeProvider("gemini")
+    orchestrator = DualModelOrchestrator(
+        settings=settings,
+        local_privacy_engine=engine,
+        local_reasoning_provider=_FakeProvider("ollama"),
+        cloud_provider=cloud,
+    )
+
+    with pytest.raises(PrivacyViolationError) as exc:
+        await orchestrator.execute_reasoning(_make_request())
+
+    assert exc.value.details.get("code") == "LOCAL_PRIVACY_MODEL_REJECTED"
+    assert len(cloud.calls) == 0
+
+
+def test_screenshot_privacy_detect_and_mask_pii_and_fail_closed() -> None:
+    """ScreenshotPrivacyProcessor.detect_and_mask_pii masks OCR PII, re-runs OCR, and passes or fails closed."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from visionagent_api.privacy.deterministic_detector import has_sensitive_text
+    from visionagent_api.privacy.screenshot_privacy import ScreenshotPrivacyProcessor
+
+    img = Image.new("RGB", (300, 120), (255, 255, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    payload = ImagePayload(
+        mime_type="image/png",
+        data_base64=base64.b64encode(buf.getvalue()).decode("ascii"),
+        width=300,
+        height=120,
+        tab_id="tab-1",
+        generation=1,
+    )
+
+    # 1. Clean pass: OCR finds PII on unmasked frame, black box masks it, post-mask OCR is clean
+    def fake_ocr_clean(arr):
+        if arr[20:50, 20:180].mean() < 10.0:
+            return [([[10, 80], [90, 80], [90, 100], [10, 100]], "Compose", 0.99)]
+        return [
+            ([[20, 20], [180, 20], [180, 50], [20, 50]], "john@corp.com", 0.98),
+            ([[10, 80], [90, 80], [90, 100], [10, 100]], "Compose", 0.99),
+        ]
+
+    proc_ok = ScreenshotPrivacyProcessor(ocr_fn=fake_ocr_clean)
+    ok, masked, clean_ocr, count, code = proc_ok.detect_and_mask_pii(payload, has_sensitive_text)
+    assert ok is True
+    assert code == "MASK_VERIFIED"
+    assert count == 1
+    assert masked is not None
+    assert len(clean_ocr) == 1 and clean_ocr[0].text == "Compose"
+
+    # 2. Fail-closed: if post-mask OCR still detects secret text, block transmission
+    def fake_ocr_leaky(_arr):
+        return [([[20, 20], [180, 20], [180, 50], [20, 50]], "secret@leak.com", 0.98)]
+
+    proc_fail = ScreenshotPrivacyProcessor(ocr_fn=fake_ocr_leaky)
+    ok2, masked2, _, _, code2 = proc_fail.detect_and_mask_pii(payload, has_sensitive_text)
+    assert ok2 is False
+    assert masked2 is None
+    assert code2 == "POST_MASK_OCR_SECRET_REMAINS"

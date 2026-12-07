@@ -7,6 +7,11 @@
  */
 
 import { ActionProposalValidator } from '../shared/action-validator';
+import {
+  mergeAgentSettings,
+  readStoredAgentSettings,
+  readStoredAgentSettingsIfSet,
+} from '../shared/agent-settings';
 import { BackendClient } from '../shared/backend-client';
 import { TaskPlanner } from '../shared/task-planner';
 import { TabManager } from './tab-manager';
@@ -17,7 +22,9 @@ import {
 import type {
   ActionProposal,
   ActionVerificationResult,
+  AgentSettings,
   ImagePayload,
+  OCRRegion,
   OrchestrationLimits,
   OrchestrationProgressEvent,
   OrchestratorSession,
@@ -119,6 +126,7 @@ export class AgentOrchestrator {
       limits?: Partial<OrchestrationLimits>;
       isMock?: boolean;
       autoExecute?: boolean;
+      agentSettings?: Partial<AgentSettings>;
     },
     backend: BackendClient = new BackendClient()
   ): Promise<OrchestratorSession> {
@@ -137,9 +145,21 @@ export class AgentOrchestrator {
       throw new Error(`Target tab #${tabNum} is currently locked by another active task.`);
     }
 
-    // 3. Create initial task plan bounded by maxRecoveryAttempts
+    // 3. Create initial task plan bounded by maxRecoveryAttempts and AgentSettings
+    const storedAgentSettingsIfSet = await readStoredAgentSettingsIfSet();
+    const explicitAgentSettings =
+      options.agentSettings || storedAgentSettingsIfSet
+        ? mergeAgentSettings({
+            ...(storedAgentSettingsIfSet || {}),
+            ...(options.agentSettings || {}),
+          })
+        : undefined;
+    const effectiveMaxSteps = explicitAgentSettings?.maxStepsPerTask;
     const limits: OrchestrationLimits = {
       ...DEFAULT_ORCHESTRATION_LIMITS,
+      ...(effectiveMaxSteps
+        ? { maxIterations: effectiveMaxSteps, maxActions: effectiveMaxSteps }
+        : {}),
       ...(options.limits || {}),
     };
     const plan = TaskPlanner.createInitialPlan(
@@ -164,6 +184,7 @@ export class AgentOrchestrator {
       updatedAt: Date.now(),
       limits,
       actionHistory: [],
+      agentSettings: explicitAgentSettings,
     };
 
     this.sessions.set(taskId, session);
@@ -269,7 +290,10 @@ export class AgentOrchestrator {
 
     // 2. PERCEIVE: Capture fresh DOM snapshot and optional screenshot
     const tabNum = Number(session.targetTabId);
-    const perception = await captureTabPerception(tabNum);
+    const liveAgentSettings = session.agentSettings || (await readStoredAgentSettings());
+    const perception = await captureTabPerception(tabNum, {
+      autoScrollBelowFold: liveAgentSettings.autoScrollBelowFold,
+    });
     if (!perception.ok || !perception.snapshot) {
       session.status = 'FAILED';
       const errMsg = !perception.ok ? perception.error : 'Snapshot missing';
@@ -284,14 +308,38 @@ export class AgentOrchestrator {
     this.tabManager.setTabSnapshot(tabNum, snapshot);
     const context: SanitizedContext = toSanitizedContext(snapshot);
 
-    // Screen capture if remote vision consent is granted
+    // Screen capture + local visual perception & OCR PII redaction
     let screenshotPayload: ImagePayload | undefined;
+    let ocrRegionsPayload: OCRRegion[] | undefined;
     const hasConsent = await getStoredRemoteVisionConsent();
-    if (hasConsent) {
+    const hasRealCaptureApi = typeof chrome !== 'undefined' && Boolean(chrome.tabs?.captureVisibleTab);
+    if (liveAgentSettings.perceptionMode === 'hybrid_vision' && (hasRealCaptureApi || hasConsent)) {
       const shot = await captureTabScreenshot(tabNum, snapshot);
       if (shot.ok && shot.screenshot) {
-        screenshotPayload = shot.screenshot;
-        context.image_included = true;
+        let localShot = shot.screenshot;
+        let localLeakageOk = true;
+        if (!shot.isSimulated && typeof backend.perceiveLocal === 'function') {
+          const localPerceive = await backend.perceiveLocal({
+            screenshot: localShot,
+            elements: context.elements,
+          });
+          if (localPerceive.ok) {
+            if (localPerceive.data.elements.length > 0) {
+              context.elements = localPerceive.data.elements;
+            }
+            if (localPerceive.data.ocr_regions.length > 0) {
+              ocrRegionsPayload = localPerceive.data.ocr_regions;
+            }
+            localLeakageOk = localPerceive.data.leakage_gate_passed;
+            if (localPerceive.data.redacted_screenshot) {
+              localShot = localPerceive.data.redacted_screenshot;
+            }
+          }
+        }
+        if (hasConsent && localLeakageOk) {
+          screenshotPayload = localShot;
+          context.image_included = true;
+        }
       }
     }
 
@@ -331,6 +379,7 @@ export class AgentOrchestrator {
       task: `High-Level Goal: "${session.goal}". Current Subgoal: "${currentSubgoal.description}". Focus on completing this subgoal.`,
       context,
       screenshot: screenshotPayload || null,
+      ocr_regions: ocrRegionsPayload || null,
       generation: snapshot.generationId,
       previous_action: lastAction,
       verification_feedback: lastFeedback,
@@ -364,7 +413,14 @@ export class AgentOrchestrator {
 
     // 4. VALIDATE: Zero-trust validation & element grounding
     session.status = 'VALIDATING';
-    const validation = ActionProposalValidator.validate(proposal, context, snapshot);
+    const validation = ActionProposalValidator.validate(
+      proposal,
+      context,
+      snapshot,
+      session.agentSettings
+        ? { agentSettings: session.agentSettings, currentUrl: context.url_sanitized }
+        : undefined
+    );
     if (!validation.valid) {
       session.consecutiveFailures += 1;
       const valError = `Action rejected: ${validation.error}`;
@@ -403,7 +459,9 @@ export class AgentOrchestrator {
       await this.persistSession(session);
       this.emitProgress(
         session,
-        `Proposed consequential action '${proposal.action}'. Explicit user confirmation required.`,
+        validation.blockedByDomainRule
+          ? `Site rule for '${validation.blockedByDomainRule}' requires explicit confirmation before acting.`
+          : `Proposed consequential action '${proposal.action}'. Explicit user confirmation required.`,
         true
       );
       return session;
@@ -499,7 +557,10 @@ export class AgentOrchestrator {
     session.actionCount += 1;
     this.emitProgress(session, `Executing action '${proposal.action}'...`);
 
-    const execResult = await executeTabAction(tabNum, proposal, snapshot, { userConfirmed });
+    const execResult = await executeTabAction(tabNum, proposal, snapshot, {
+      userConfirmed,
+      highlightOverlay: liveAgentSettings.visualHighlightOverlay,
+    });
     if (!execResult.success) {
       session.consecutiveFailures += 1;
       const execError = `Execution failed: ${execResult.message}`;
@@ -601,8 +662,10 @@ export class AgentOrchestrator {
     session.actionCount += 1;
     this.emitProgress(session, `User authorized consequential action '${pending.proposal.action}'. Executing...`);
 
+    const liveAgentSettings = session.agentSettings || (await readStoredAgentSettings());
     await executeTabAction(pending.tabId, pending.proposal, pending.snapshot, {
       userConfirmed: true,
+      highlightOverlay: liveAgentSettings.visualHighlightOverlay,
     });
 
     session.status = 'VERIFYING';

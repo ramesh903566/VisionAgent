@@ -1,19 +1,14 @@
 # VisionAgent — Model and Data Specification
 
 ## 1. Vision Model
-Candidate baseline:
-- YOLOv8n → ONNX
-
-The final detector is selected after evaluating accuracy, latency, model size and browser portability.
+Implemented local UI detector (`UIDetector` in `src/visionagent/perception/detector.py`):
+- YOLOv8n (`models/yolov8n_ui.pt` via Ultralytics, and ONNXRuntime inference hook for `.onnx` models) with letterbox preprocessing and `cv2.dnn.NMSBoxes` non-max suppression.
+- Fused with OpenCV morphological/contour region proposals + NMS for deterministic local UI box extraction across dynamically rendered and `<canvas>` elements.
 
 ## 2. OCR
-Benchmark:
-- EasyOCR
-- PaddleOCR
-- RapidOCR
-- Tesseract
-
-Evaluate character error rate, speed and browser portability.
+Implemented local OCR (`VisualPerceiver` in `src/visionagent/perception/ocr.py` and `ScreenshotPrivacyProcessor` in `backend/src/visionagent_api/privacy/screenshot_privacy.py`):
+- **Active default**: RapidOCR (`rapidocr-onnxruntime`, ONNXRuntime PP-OCRv3 detection + recognition models) for offline CPU inference.
+- **Pluggable interface**: Supports `easyocr` backend selection (`ocr_backend="easyocr"`) when EasyOCR weights/package are installed, alongside `rapidocr` and `auto`.
 
 ## 3. PII Detection
 MVP uses:

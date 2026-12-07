@@ -14,9 +14,20 @@
  */
 
 import { ActionProposalValidator } from '../shared/action-validator';
+import {
+  mergeAgentSettings,
+  readStoredAgentSettings,
+  readStoredAgentSettingsIfSet,
+} from '../shared/agent-settings';
 import { BackendClient } from '../shared/backend-client';
 import { STORAGE_KEYS } from '../shared/constants';
-import { LocalPrivacyGuard } from '../shared/privacy-pipeline';
+import { LocalPrivacyGuard, TokenVault } from '../shared/privacy-pipeline';
+import {
+  appendRedactionAuditEntry,
+  extractHostname,
+  getStoredPrivacySettings,
+  isTabExcludedOrAutoPaused,
+} from '../shared/privacy-settings';
 import {
   isSensitiveElementForMasking,
   maskSensitiveScreenshotRegions,
@@ -32,6 +43,7 @@ import {
   ExecutionResult,
   ExtensionMessage,
   ImagePayload,
+  OCRRegion,
   PerceptionResult,
   PerceptionSnapshot,
   ReasoningRequest,
@@ -87,7 +99,8 @@ export function isRestrictedUrl(url: string): boolean {
  * Capture a fresh perception snapshot from an authorized browser tab.
  */
 export async function captureTabPerception(
-  targetTabId: number | string
+  targetTabId: number | string,
+  options: { autoScrollBelowFold?: boolean } = {}
 ): Promise<PerceptionResult> {
   const tabNum =
     typeof targetTabId === 'number'
@@ -122,12 +135,32 @@ export async function captureTabPerception(
         };
       }
 
+      const privacySettings = await getStoredPrivacySettings();
+      const sitePolicyCheck = isTabExcludedOrAutoPaused(
+        tab.url || '',
+        Boolean(tab.incognito),
+        privacySettings
+      );
+      if (sitePolicyCheck.blocked) {
+        return {
+          ok: false,
+          code: sitePolicyCheck.code || 'PRIVACY_SITE_PAUSED',
+          error: sitePolicyCheck.reason || 'Inspection paused by Privacy & Security policy.',
+        };
+      }
+
       // 1. Try sending INSPECT_PAGE to content script
       const sendInspect = (): Promise<PerceptionResult> => {
         return new Promise((resolve) => {
           chrome.tabs.sendMessage(
             tabNum,
-            { type: 'INSPECT_PAGE', payload: { tabId: tabNum } },
+            {
+              type: 'INSPECT_PAGE',
+              payload: {
+                tabId: tabNum,
+                autoScrollBelowFold: options.autoScrollBelowFold,
+              },
+            },
             (response: PerceptionResult) => {
               if (chrome.runtime.lastError || !response) {
                 resolve({
@@ -185,7 +218,9 @@ export async function captureTabPerception(
   const liveEl = DOMPerceiver.getLiveElement(1);
   const liveDoc = liveEl?.ownerDocument || (typeof document !== 'undefined' ? document : null);
   if (liveDoc && liveDoc.body && liveDoc.body.children.length > 0) {
-    const fresh = DOMPerceiver.captureSnapshot(fallbackTabNum, liveDoc);
+    const fresh = DOMPerceiver.captureSnapshot(fallbackTabNum, liveDoc, {
+      viewportOnly: options.autoScrollBelowFold === false,
+    });
     tabSnapshots.set(targetTabId, fresh);
     return { ok: true, snapshot: fresh };
   }
@@ -406,6 +441,32 @@ export async function captureTabScreenshot(
         };
       }
 
+      const privacySettings = await getStoredPrivacySettings();
+      const sitePolicyCheck = isTabExcludedOrAutoPaused(
+        tab.url || '',
+        Boolean(tab.incognito),
+        privacySettings
+      );
+      if (sitePolicyCheck.blocked) {
+        return {
+          ok: false,
+          code: sitePolicyCheck.code || 'PRIVACY_SITE_PAUSED',
+          error: sitePolicyCheck.reason || 'Screenshot capture paused by Privacy & Security policy.',
+        };
+      }
+
+      if (
+        privacySettings.visualMaskingMode === 'strict_block' &&
+        snapshot?.elements?.some(isSensitiveElementForMasking)
+      ) {
+        return {
+          ok: false,
+          code: 'PRIVACY_STRICT_BLOCK',
+          error:
+            'Strict Block mode refused capture because detected sensitive inputs (password or payment forms) are present on this page.',
+        };
+      }
+
       // Capture visible tab in window
       const dataUrl = await new Promise<string>((resolve, reject) => {
         chrome.tabs.captureVisibleTab(
@@ -461,6 +522,7 @@ export async function captureTabScreenshot(
 
       return {
         ok: true,
+        isSimulated: false,
         screenshot: {
           mime_type: 'image/jpeg',
           data_base64: base64Data,
@@ -500,6 +562,7 @@ export async function captureTabScreenshot(
 
   return {
     ok: true,
+    isSimulated: true,
     screenshot: {
       mime_type: 'image/png',
       data_base64: mockBase64,
@@ -519,7 +582,7 @@ export async function executeTabAction(
   targetTabId: number | string,
   proposal: ActionProposal,
   snapshot: PerceptionSnapshot,
-  options: { userConfirmed?: boolean } = {}
+  options: { userConfirmed?: boolean; highlightOverlay?: boolean } = {}
 ): Promise<ExecutionResult> {
   const tabNum =
     typeof targetTabId === 'number'
@@ -552,6 +615,7 @@ export async function executeTabAction(
               snapshotId: snapshot.snapshotId,
               generationId: snapshot.generationId,
               userConfirmed: options.userConfirmed,
+              highlightOverlay: options.highlightOverlay,
             },
           },
           (response: ExecutionResult) => {
@@ -860,6 +924,8 @@ const PRIVILEGED_MESSAGES = new Set([
   'SWITCH_TASK_TAB',
   'DIRECT_REASON',
   'SUBMIT_REASONING',
+  'CLEAR_PERCEPTION_CACHE',
+  'CLEAR_LOCAL_VAULT',
 ]);
 
 /**
@@ -893,6 +959,52 @@ export async function handleMessage(
   switch (message.type) {
     case 'PING':
       return { status: 'ok', timestamp: Date.now() };
+
+    case 'CLEAR_PERCEPTION_CACHE': {
+      if (lockedTabs.size > 0) {
+        return {
+          success: false,
+          error: 'Pause or stop active automation before clearing tab groundings.',
+        };
+      }
+      tabSnapshots.clear();
+      TabManager.getInstance().clearSnapshots();
+      return { success: true };
+    }
+
+    case 'CLEAR_LOCAL_VAULT': {
+      TokenVault.getInstance().clear();
+      if (typeof chrome === 'undefined' || !chrome.tabs?.query || !chrome.tabs.sendMessage) {
+        return { success: true, clearedContexts: 1, failedContexts: 0 };
+      }
+
+      const tabs = await chrome.tabs.query({});
+      const contentScriptTabs = tabs.filter(
+        (tab): tab is chrome.tabs.Tab & { id: number } =>
+          typeof tab.id === 'number' && !isRestrictedUrl(tab.url || '')
+      );
+      const results = await Promise.all(
+        contentScriptTabs.map(
+          (tab) =>
+            new Promise<boolean>((resolve) => {
+              chrome.tabs.sendMessage(tab.id, { type: 'CLEAR_LOCAL_VAULT' }, (response) => {
+                resolve(!chrome.runtime.lastError && response?.success === true);
+              });
+            })
+        )
+      );
+      const clearedContexts = results.filter(Boolean).length;
+      const failedContexts = results.length - clearedContexts;
+      return {
+        success: failedContexts === 0,
+        clearedContexts: clearedContexts + 1,
+        failedContexts,
+        error:
+          failedContexts > 0
+            ? `Could not clear vault tokens from ${failedContexts} open tab(s). Close or reload those tabs, then try again.`
+            : undefined,
+      };
+    }
 
     case 'CHECK_BACKEND_HEALTH': {
       const result = await backend.getHealth();
@@ -1024,7 +1136,8 @@ export async function handleMessage(
         | 'ollama'
         | 'rule';
       const model = message.payload?.model as string | undefined;
-      const res = await backend.testProviderConnection(provider, model);
+      const baseUrl = message.payload?.baseUrl;
+      const res = await backend.testProviderConnection(provider, model, baseUrl);
       if (res.ok) {
         return { success: res.data.connected, data: res.data };
       }
@@ -1258,11 +1371,21 @@ async function executeTaskWorkflow(
     getConsent?: () => boolean;
     screenshot?: ImagePayload;
     criteria?: TaskSuccessCriterion[];
+    agentSettings?: Partial<import('../shared/types').AgentSettings>;
   },
   backend: BackendClient,
   sender?: chrome.runtime.MessageSender
 ): Promise<TaskExecutionResult> {
   const { conversationId, taskId, targetTabId, task, isMock } = payload;
+  const storedAgentSettingsIfSet = await readStoredAgentSettingsIfSet();
+  const explicitAgentSettings =
+    payload.agentSettings || storedAgentSettingsIfSet
+      ? mergeAgentSettings({
+          ...(storedAgentSettingsIfSet || {}),
+          ...(payload.agentSettings || {}),
+        })
+      : null;
+  const effectiveAgentSettings = explicitAgentSettings || (await readStoredAgentSettings());
 
   // 1. Check if mock mode is explicitly selected by user
   if (isMock) {
@@ -1300,7 +1423,8 @@ async function executeTaskWorkflow(
       ? targetTabId
       : parseInt(targetTabId.toString().replace(/\D/g, ''), 10);
 
-  // Check tab URL restrictions if running in Chrome
+  // Check tab URL restrictions & site exclusions if running in Chrome
+  const privacySettings = await getStoredPrivacySettings();
   if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.get) {
     try {
       if (!isNaN(tabNum) && tabNum > 0) {
@@ -1324,6 +1448,21 @@ async function executeTaskWorkflow(
               'Cannot inspect browser-internal or protected pages (e.g. chrome://). Please switch to a web page.',
             executionStatus: 'FAILED',
             error: 'UNSUPPORTED_PAGE',
+          };
+        }
+        const sitePolicyCheck = isTabExcludedOrAutoPaused(
+          tab.url || '',
+          Boolean(tab.incognito),
+          privacySettings
+        );
+        if (sitePolicyCheck.blocked) {
+          return {
+            success: false,
+            taskId,
+            stage: 'PROTECT',
+            message: sitePolicyCheck.reason || 'Paused by Privacy & Security policy.',
+            executionStatus: 'PRIVACY_REJECTED',
+            error: sitePolicyCheck.code || 'PRIVACY_SITE_PAUSED',
           };
         }
       }
@@ -1352,7 +1491,9 @@ async function executeTaskWorkflow(
     if (payload.context && !hasChromeTabs && isPrivilegedExtensionSender(sender)) {
       context = payload.context;
     } else {
-      const perception = await captureTabPerception(targetTabId);
+      const perception = await captureTabPerception(targetTabId, {
+        autoScrollBelowFold: effectiveAgentSettings.autoScrollBelowFold,
+      });
       if (!perception.ok) {
         return {
           success: false,
@@ -1367,17 +1508,88 @@ async function executeTaskWorkflow(
       context = toSanitizedContext(latestSnapshot);
     }
 
-    // 5. Capture boundary: query authoritative extension storage for explicit user consent.
-    // Untrusted message payload flags and caller-supplied screenshots are strictly ignored.
-    // Screenshots may ONLY originate from captureTabScreenshot().
+    // Strict Block visual masking check: refuse capture/processing if sensitive inputs exist
+    const sensitiveElementsDetected = latestSnapshot?.elements.filter(isSensitiveElementForMasking) ?? [];
+    if (
+      privacySettings.visualMaskingMode === 'strict_block' &&
+      sensitiveElementsDetected.length > 0
+    ) {
+      return {
+        success: false,
+        taskId,
+        stage: 'PROTECT',
+        message:
+          'Strict Block mode blocked processing because sensitive inputs (password or payment forms) were detected on this page.',
+        executionStatus: 'PRIVACY_REJECTED',
+        error: 'PRIVACY_STRICT_BLOCK',
+      };
+    }
+
+    // Record lightweight non-sensitive redaction audit log entry when PROTECT masks data
+    const totalMasked =
+      (latestSnapshot?.redactedTokensCount ?? 0) + sensitiveElementsDetected.length;
+    if (totalMasked > 0) {
+      const categories: string[] = [];
+      for (const el of sensitiveElementsDetected) {
+        if (el.type === 'password' || el.piiType === 'password') categories.push('Passwords & Auth Tokens');
+        else if (el.piiType === 'card' || el.piiType === 'cvv' || el.piiType === 'bank') categories.push('Credit Cards & Financial');
+        else if (el.piiType === 'secret') categories.push('API Keys & Secrets');
+        else if (el.piiType === 'id') categories.push('Government IDs');
+        else categories.push('Sensitive DOM Field');
+      }
+      if ((latestSnapshot?.redactedTokensCount ?? 0) > 0 && categories.length === 0) {
+        categories.push('On-Device PII Tokens');
+      }
+      await appendRedactionAuditEntry({
+        domain: extractHostname(context.url_sanitized) || 'active-tab',
+        categories,
+        tokensMasked: totalMasked,
+        visualMaskingMode: privacySettings.visualMaskingMode,
+        processingMode: privacySettings.processingMode,
+      });
+    }
+
+    // 5. Local Visual Perception & Privacy Redaction + Consent Boundary
+    // Always run local screenshot capture & OCR PII redaction when a real tab capture is available;
+    // remote transmission of the redacted screenshot still requires explicit remoteVisionConsent.
     let screenshotPayload: ImagePayload | undefined;
+    let ocrRegionsPayload: OCRRegion[] | undefined;
     const isConsentGranted = await getStoredRemoteVisionConsent();
 
-    if (isConsentGranted && payload.includeScreenshot !== false && latestSnapshot) {
-      const shotResult = await captureTabScreenshot(targetTabId, latestSnapshot);
-      if (shotResult.ok && shotResult.screenshot) {
-        screenshotPayload = shotResult.screenshot;
-        context.image_included = true;
+    if (
+      payload.includeScreenshot !== false &&
+      effectiveAgentSettings.perceptionMode === 'hybrid_vision' &&
+      latestSnapshot
+    ) {
+      const hasRealCaptureApi = typeof chrome !== 'undefined' && Boolean(chrome.tabs?.captureVisibleTab);
+      if (hasRealCaptureApi || isConsentGranted) {
+        const shotResult = await captureTabScreenshot(targetTabId, latestSnapshot);
+        if (shotResult.ok && shotResult.screenshot) {
+          let localShot = shotResult.screenshot;
+          let localLeakageOk = true;
+          if (!shotResult.isSimulated && typeof backend.perceiveLocal === 'function') {
+            const localPerceive = await backend.perceiveLocal({
+              screenshot: localShot,
+              elements: context.elements,
+            });
+            if (localPerceive.ok) {
+              if (localPerceive.data.elements.length > 0) {
+                context.elements = localPerceive.data.elements;
+              }
+              if (localPerceive.data.ocr_regions.length > 0) {
+                ocrRegionsPayload = localPerceive.data.ocr_regions;
+              }
+              localLeakageOk = localPerceive.data.leakage_gate_passed;
+              if (localPerceive.data.redacted_screenshot) {
+                localShot = localPerceive.data.redacted_screenshot;
+              }
+            }
+          }
+          if (isConsentGranted && localLeakageOk) {
+            screenshotPayload = localShot;
+            context.image_included = true;
+          }
+        }
       }
     }
 
@@ -1414,6 +1626,7 @@ async function executeTaskWorkflow(
       task: task.trim(),
       context,
       screenshot: screenshotPayload || null,
+      ocr_regions: ocrRegionsPayload || null,
       generation: latestSnapshot?.generationId || 1,
     };
 
@@ -1436,7 +1649,14 @@ async function executeTaskWorkflow(
     const proposal: ActionProposal = result.data;
 
     // 7. Client-Side Untrusted Action Validation & Grounding
-    const validation = ActionProposalValidator.validate(proposal, context, latestSnapshot);
+    const validation = ActionProposalValidator.validate(
+      proposal,
+      context,
+      latestSnapshot,
+      explicitAgentSettings
+        ? { agentSettings: explicitAgentSettings, currentUrl: context.url_sanitized }
+        : undefined
+    );
     if (!validation.valid) {
       return {
         success: false,
@@ -1448,12 +1668,20 @@ async function executeTaskWorkflow(
       };
     }
 
-    // 8. Grounding overlay: highlight element if proposed
-    if (proposal.element_id !== undefined && proposal.element_id !== null && typeof chrome !== 'undefined' && chrome.tabs) {
-      chrome.tabs.sendMessage(tabNum, {
-        type: 'HIGHLIGHT_ELEMENT',
-        payload: { elementId: proposal.element_id, label: `Action: ${proposal.action.toUpperCase()}` },
-      });
+    // 8. Grounding overlay: highlight element if proposed and overlay is enabled
+    if (typeof chrome !== 'undefined' && chrome.tabs) {
+      if (
+        effectiveAgentSettings.visualHighlightOverlay &&
+        proposal.element_id !== undefined &&
+        proposal.element_id !== null
+      ) {
+        chrome.tabs.sendMessage(tabNum, {
+          type: 'HIGHLIGHT_ELEMENT',
+          payload: { elementId: proposal.element_id, label: `Action: ${proposal.action.toUpperCase()}` },
+        });
+      } else if (!effectiveAgentSettings.visualHighlightOverlay) {
+        chrome.tabs.sendMessage(tabNum, { type: 'CLEAR_OVERLAY', payload: { tabId: tabNum } });
+      }
     }
 
     // 9. Cache proposal in pendingProposals for execution via EXECUTE_ACTION or CONFIRM_ACTION
@@ -1493,6 +1721,9 @@ async function executeTaskWorkflow(
 
     if (effectiveAutoExecute) {
       if (validation.requiresUserConfirmation && !effectiveUserConfirmed) {
+        const confirmationMessage = validation.blockedByDomainRule
+          ? `Site rule for '${validation.blockedByDomainRule}' requires your confirmation before acting.`
+          : `Proposed consequential action '${proposal.action}'. Awaiting user confirmation before execution.`;
         return {
           success: true,
           taskId,
@@ -1500,7 +1731,7 @@ async function executeTaskWorkflow(
           actionProposal: proposal,
           provider: result.data.provider,
           confidence: proposal.confidence,
-          message: `Proposed consequential action '${proposal.action}'. Awaiting user confirmation before execution.`,
+          message: confirmationMessage,
           executionStatus: 'AWAITING_CONFIRMATION',
           details: {
             snapshotId: activeSnapshot.snapshotId,
@@ -1508,12 +1739,14 @@ async function executeTaskWorkflow(
             elementsCount: context.elements.length,
             redactedTokensCount: activeSnapshot.redactedTokensCount ?? 0,
             requiresConfirmation: true,
+            blockedByDomainRule: validation.blockedByDomainRule,
           },
         };
       }
 
       const execResult = await executeTabAction(tabNum, proposal, activeSnapshot, {
         userConfirmed: effectiveUserConfirmed,
+        highlightOverlay: effectiveAgentSettings.visualHighlightOverlay,
       });
 
       if (!execResult.success || execResult.executionStatus !== 'EXECUTED_UNVERIFIED') {
@@ -1658,6 +1891,7 @@ async function executeTaskWorkflow(
       confidence: proposal.confidence,
       message: statusMessage,
       screenshotAttached: screenshotPayload !== undefined,
+      ocrDetectedCount: ocrRegionsPayload?.length,
       executionStatus: validation.requiresUserConfirmation
         ? 'AWAITING_CONFIRMATION'
         : 'PROPOSED_NOT_EXECUTED',
@@ -1670,6 +1904,15 @@ async function executeTaskWorkflow(
       },
     };
   } finally {
+    // Discard ephemeral snapshots immediately after response completes
+    if (
+      privacySettings.retentionMode === 'ephemeral' &&
+      typeof chrome !== 'undefined' &&
+      Boolean(chrome.tabs?.get)
+    ) {
+      tabSnapshots.delete(targetTabId);
+      tabSnapshots.delete(tabNum);
+    }
     // Release tab lock
     lockedTabs.delete(targetTabId);
     activeSessions.delete(taskId);
@@ -1714,6 +1957,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
   if (chrome.tabs?.onRemoved) {
     chrome.tabs.onRemoved.addListener((tabId) => {
+      tabSnapshots.delete(tabId);
       void orchestrator.handleTabRemoved(tabId);
     });
   }
